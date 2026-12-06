@@ -1,0 +1,98 @@
+# Backend MSmart + Postgres chạy NGAY TRÊN Pi (thay cho máy chủ đám mây). Ghi thẻ nhớ ít nhất có thể:
+#   - không lưu log container (logging none), backend RUST_LOG=warn, Postgres không ghi file log;
+#   - /tmp và socket Postgres trong RAM (tmpfs);
+#   - Postgres: synchronous_commit=off + gom WAL, checkpoint 30 phút, nén WAL (xem `command` bên dưới).
+#     Đánh đổi: mất điện đột ngột có thể mất vài giây thay đổi cuối (trạng thái thiết bị, nhật ký lệnh); dữ liệu không hỏng.
+#
+# Công khai qua Cloudflare Tunnel (cloudflared chạy trên Pi): hostname API → http://localhost:18080.
+# Backend chỉ nghe ở loopback nên TRUSTED_IP_HEADER=CF-Connecting-IP an toàn (không ai gửi thẳng tới được).
+# Gateway và addon trên Pi nối thẳng ws://127.0.0.1:18080/gw/ws (vẫn chạy khi mất Internet).
+#
+#   cd edge && docker compose --env-file .env.cloud -f docker-compose.cloud.yml up -d --no-build
+# Bí mật: edge/.env.cloud (chmod 600) và ../secrets/ (fcm.json, khoá Apple .p8; chủ 10001, chmod 400).
+# Sao lưu: docker compose ... exec -T postgres pg_dump -U smart -d smart | gzip > backup.sql.gz (chép ra khỏi Pi).
+name: msmart-cloud
+
+x-logging: &logging
+  driver: ${DOCKER_LOG_DRIVER:-none}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *logging
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/run/postgresql:size=1m,uid=70,gid=70,mode=2777
+    shm_size: 128m
+    environment:
+      POSTGRES_USER: smart
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: smart
+      TZ: Asia/Ho_Chi_Minh
+    command:
+      - postgres
+      - -c
+      - synchronous_commit=off # gom nhiều commit vào một lần ghi WAL thay vì fsync mỗi câu UPDATE trạng thái
+      - -c
+      - wal_writer_delay=2000ms
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_timeout=30min
+      - -c
+      - max_wal_size=1GB
+      - -c
+      - min_wal_size=256MB
+      - -c
+      - logging_collector=off # log ra stderr (bị bỏ vì logging none), không ghi file
+      - -c
+      - log_min_messages=warning
+      - -c
+      - log_checkpoints=off
+      - -c
+      - shared_buffers=256MB
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smart -d smart"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  backend:
+    image: ${BACKEND_IMAGE:-smarthome-backend:local}
+    build: ../backend
+    restart: unless-stopped
+    logging: *logging
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      DATABASE_URL: postgres://smart:${POSTGRES_PASSWORD}@postgres:5432/smart
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      BIND_ADDR: 0.0.0.0:8080
+      TZ: Asia/Ho_Chi_Minh
+      RUST_LOG: ${RUST_LOG:-warn}
+      TRUSTED_IP_HEADER: ${TRUSTED_IP_HEADER:-}
+      FCM_SERVICE_ACCOUNT_FILE: ${FCM_SERVICE_ACCOUNT_FILE:-}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_PROJECT_ID: ${GOOGLE_PROJECT_ID:-}
+      GOOGLE_HOMEGRAPH_SA_FILE: ${GOOGLE_HOMEGRAPH_SA_FILE:-}
+      GOOGLE_SIGNIN_CLIENT_IDS: ${GOOGLE_SIGNIN_CLIENT_IDS:-}
+      GOOGLE_SIGNIN_WEB_CLIENT_ID: ${GOOGLE_SIGNIN_WEB_CLIENT_ID:-}
+      APPLE_SIGNIN_CLIENT_IDS: ${APPLE_SIGNIN_CLIENT_IDS:-}
+      APPLE_SIGNIN_WEB_SERVICE_ID: ${APPLE_SIGNIN_WEB_SERVICE_ID:-}
+      APPLE_TEAM_ID: ${APPLE_TEAM_ID:-}
+      APPLE_SIGNIN_KEY_ID: ${APPLE_SIGNIN_KEY_ID:-}
+      APPLE_SIGNIN_KEY_FILE: ${APPLE_SIGNIN_KEY_FILE:-}
+    volumes:
+      - ../secrets:/run/secrets:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18080:8080" # chỉ loopback: cloudflared, gateway và addon trên Pi
+
+volumes:
+  pgdata:

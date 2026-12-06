@@ -21,7 +21,7 @@ use btleplug::{
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, OnceCell};
 use tracing::{info, warn};
 
 pub mod karofi;
@@ -53,6 +53,9 @@ pub struct Purifiers {
     saved: Mutex<BTreeMap<String, Saved>>,
     live: Mutex<HashMap<String, Live>>,
     radio: AsyncMutex<Option<Adapter>>,
+    /// Một kết nối D-Bus cho cả đời tiến trình: btleplug không đóng kết nối khi `Manager` bị drop, tạo lại sau mỗi
+    /// lỗi sẽ dồn tới giới hạn của dbus-daemon (256 kết nối mỗi uid) và Bluetooth ngừng dùng được.
+    manager: OnceCell<Manager>,
     up: mpsc::Sender<String>,
     poll_every: Duration,
 }
@@ -89,7 +92,7 @@ impl Purifiers {
     pub fn load(path: PathBuf, up: mpsc::Sender<String>) -> Self {
         let saved: BTreeMap<String, Saved> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let poll = std::env::var("PURIFIER_POLL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60u64).clamp(20, 3600);
-        Purifiers { path, saved: Mutex::new(saved), live: Mutex::new(HashMap::new()), radio: AsyncMutex::new(None), up, poll_every: Duration::from_secs(poll) }
+        Purifiers { path, saved: Mutex::new(saved), live: Mutex::new(HashMap::new()), radio: AsyncMutex::new(None), manager: OnceCell::new(), up, poll_every: Duration::from_secs(poll) }
     }
 
     pub fn count(&self) -> usize {
@@ -154,7 +157,7 @@ impl Purifiers {
         if let Some(a) = slot.as_ref() {
             return Ok(a.clone());
         }
-        let m = Manager::new().await.context("D-Bus/BlueZ")?;
+        let m = self.manager.get_or_try_init(Manager::new).await.context("D-Bus/BlueZ")?;
         let a = m.adapters().await?.into_iter().next().ok_or_else(|| anyhow!("no bluetooth adapter"))?;
         *slot = Some(a.clone());
         Ok(a)
@@ -298,7 +301,7 @@ impl Purifiers {
         }
         .await;
         if r.is_err() {
-            // BlueZ có thể vừa khởi động lại (đối tượng D-Bus cũ không còn) → lần sau tạo kết nối D-Bus mới.
+            // BlueZ có thể vừa khởi động lại (đối tượng D-Bus cũ không còn) → lần sau lấy lại adapter (cùng kết nối D-Bus).
             *slot = None;
         }
         r

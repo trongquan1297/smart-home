@@ -876,6 +876,12 @@ class _DeviceCard extends StatelessWidget {
     final d = device;
     final enabled = canControl && d.online && m.gatewayOnline;
     final anyOn = d.switchKeys.any(d.isOn) || (d.isCover && ((d.state['position'] as num?) ?? 0) > 0);
+    // Công tắc 1 gang: nút gạt nằm ngay trên hàng tiêu đề, chạm cả thẻ để bật/tắt (không cần ô riêng).
+    final single = d.switchKeys.length == 1 ? d.switchKeys.first : null;
+    void toggle(String key) {
+      HapticFeedback.lightImpact();
+      m.send(d, {key: 'TOGGLE'});
+    }
 
     return AnimatedOpacity(
       duration: const Duration(milliseconds: 200),
@@ -883,7 +889,11 @@ class _DeviceCard extends StatelessWidget {
       child: Card(
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: d.isPurifier ? () => openPurifier(context, d) : null,
+          onTap: d.isPurifier
+              ? () => openPurifier(context, d)
+              : (single != null && enabled)
+              ? () => toggle(single)
+              : null,
           // Sửa thiết bị (tên, loại, phòng): nhấn giữ thẻ.
           onLongPress: isAdmin
               ? () {
@@ -892,7 +902,7 @@ class _DeviceCard extends StatelessWidget {
                 }
               : null,
           child: Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.fromLTRB(12, 8, 8, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -900,9 +910,16 @@ class _DeviceCard extends StatelessWidget {
                   children: [
                     AnimatedSwitcher(
                       duration: const Duration(milliseconds: 220),
-                      child: IconBadge(_icon, key: ValueKey(anyOn), colors: _colors, size: 46, muted: !anyOn && !d.isSensor && !d.isPurifier),
+                      child: IconBadge(
+                        // 1 gang đã chọn loại tải (đèn, quạt…) thì dùng icon loại tải; chưa chọn thì icon theo loại thiết bị.
+                        single != null && d.channels[single] != null ? d.channelType(single).icon : _icon,
+                        key: ValueKey(anyOn),
+                        colors: _colors,
+                        size: 36,
+                        muted: !anyOn && !d.isSensor && !d.isPurifier,
+                      ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -929,15 +946,17 @@ class _DeviceCard extends StatelessWidget {
                     ),
                     if (isAdmin && d.switchKeys.isNotEmpty)
                       IconButton(
-                        icon: Badge(isLabelVisible: m.rules.any((r) => r.deviceId == d.id), smallSize: 8, child: const Icon(Icons.bolt_rounded, size: 22)),
+                        icon: Badge(isLabelVisible: m.rules.any((r) => r.deviceId == d.id), smallSize: 8, child: const Icon(Icons.bolt_rounded, size: 20)),
                         tooltip: 'Tự động hoá',
                         visualDensity: VisualDensity.compact,
                         onPressed: () => showDeviceRulesSheet(context, m, d),
                       ),
+                    if (single != null)
+                      Switch(value: d.isOn(single), onChanged: enabled ? (_) => toggle(single) : null),
                   ],
                 ),
-                if (d.switchKeys.isNotEmpty) ...[
-                  const SizedBox(height: 12),
+                if (d.switchKeys.length > 1) ...[
+                  const SizedBox(height: 8),
                   _tiles([
                     for (final key in d.switchKeys)
                       _ChannelTile(
@@ -945,15 +964,13 @@ class _DeviceCard extends StatelessWidget {
                         label: d.labelFor(key),
                         on: d.isOn(key),
                         enabled: enabled,
-                        onTap: () {
-                          HapticFeedback.lightImpact();
-                          m.send(d, {key: 'TOGGLE'});
-                        },
+                        onTap: () => toggle(key),
                       ),
-                  ], columns: d.switchKeys.length == 1 ? 1 : 2),
+                    // 3 gang → 3 cột; 2 hoặc 4 gang → 2 cột (lưới đều, không lẻ một ô).
+                  ], columns: d.switchKeys.length == 3 || d.switchKeys.length > 4 ? 3 : 2),
                 ],
                 if (d.isCover) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   _CoverControls(key: ValueKey('cover-${d.id}'), device: d, enabled: enabled, allowPosition: !(m.home?.isRenter ?? false)),
                 ],
                 if (d.isPurifier) ...[
@@ -961,8 +978,8 @@ class _DeviceCard extends StatelessWidget {
                   PurifierSummary(device: d),
                 ],
                 if (d.readings.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  _tiles([for (final r in d.readings) _SensorTile(reading: r)]),
+                  const SizedBox(height: 8),
+                  _ReadingsRow(readings: d.readings),
                 ],
               ],
             ),
@@ -974,7 +991,7 @@ class _DeviceCard extends StatelessWidget {
 
   Widget _tiles(List<Widget> children, {int columns = 2}) => LayoutBuilder(
     builder: (_, c) {
-      const gap = 10.0;
+      const gap = 8.0;
       final w = (c.maxWidth - gap * (columns - 1)) / columns;
       return Wrap(
         spacing: gap,
@@ -1058,7 +1075,7 @@ class _CoverControlsState extends State<_CoverControls> {
   }
 }
 
-/// Ô điều khiển một gang: chạm để bật/tắt.
+/// Ô điều khiển một gang (gọn, một dòng): chạm để bật/tắt; trạng thái thể hiện bằng màu nền và icon.
 class _ChannelTile extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -1077,33 +1094,31 @@ class _ChannelTile extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
-        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(18)),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(14)),
         child: Material(
           color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(18),
-            onTap: enabled ? onTap : null,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  IconBadge(icon, colors: Vivid.device, size: 34, muted: !on),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tt.labelLarge?.copyWith(color: fg, fontWeight: FontWeight.w700),
-                        ),
-                        Text(on ? 'Bật' : 'Tắt', style: tt.labelSmall?.copyWith(color: fg.withValues(alpha: .8))),
-                      ],
+          child: Semantics(
+            toggled: on,
+            label: '$label, ${on ? 'đang bật' : 'đang tắt'}',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: enabled ? onTap : null,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                child: Row(
+                  children: [
+                    IconBadge(icon, colors: Vivid.device, size: 24, muted: !on),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: tt.labelLarge?.copyWith(color: fg, fontWeight: FontWeight.w700),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1114,9 +1129,29 @@ class _ChannelTile extends StatelessWidget {
 }
 
 /// Ô hiển thị số liệu cảm biến; nổi bật khi `alert`.
-class _SensorTile extends StatelessWidget {
+/// Thông số cảm biến trên một hàng: chip icon + giá trị (tên thông số ở tooltip/trợ năng), pin dạng vòng tròn ở cuối hàng.
+class _ReadingsRow extends StatelessWidget {
+  final List<Reading> readings;
+  const _ReadingsRow({required this.readings});
+
+  @override
+  Widget build(BuildContext context) {
+    final battery = readings.where((r) => r.isBattery && r.percent != null).firstOrNull;
+    final chips = [for (final r in readings) if (r != battery) _ReadingChip(reading: r)];
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(child: Wrap(spacing: 6, runSpacing: 6, children: chips)),
+        if (battery != null) ...[const SizedBox(width: 8), _BatteryRing(reading: battery)],
+      ],
+    );
+  }
+}
+
+/// Một thông số: icon + giá trị; nổi bật khi `alert`. Pin chỉ báo "Ổn" thì chỉ hiện icon.
+class _ReadingChip extends StatelessWidget {
   final Reading reading;
-  const _SensorTile({required this.reading});
+  const _ReadingChip({required this.reading});
 
   @override
   Widget build(BuildContext context) {
@@ -1125,28 +1160,75 @@ class _SensorTile extends StatelessWidget {
     final r = reading;
     final bg = r.alert ? cs.tertiaryContainer : cs.surfaceContainerHighest.withValues(alpha: .55);
     final fg = r.alert ? cs.onTertiaryContainer : cs.onSurfaceVariant;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(18)),
-      child: Row(
-        children: [
-          Icon(r.icon, size: 24, color: fg),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(r.label, style: tt.labelSmall?.copyWith(color: fg.withValues(alpha: .8))),
-                Text(
-                  r.value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: tt.labelLarge?.copyWith(color: fg, fontWeight: FontWeight.w700),
-                ),
+    final iconOnly = r.isBattery && !r.alert; // "Pin: Ổn" — icon pin đầy là đủ
+    return Tooltip(
+      message: '${r.label}: ${r.value}',
+      child: Semantics(
+        label: '${r.label}: ${r.value}',
+        excludeSemantics: true,
+        child: Container(
+          padding: EdgeInsets.symmetric(horizontal: iconOnly ? 8 : 10, vertical: 7),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(r.icon, size: 18, color: fg),
+              if (!iconOnly) ...[
+                const SizedBox(width: 6),
+                Text(r.value, style: tt.labelLarge?.copyWith(color: fg, fontWeight: FontWeight.w700)),
               ],
-            ),
+            ],
           ),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Pin dạng vòng tròn, số phần trăm ở giữa: xanh ≥ 50%, vàng 20–49%, đỏ dưới 20%.
+class _BatteryRing extends StatelessWidget {
+  final Reading reading;
+  const _BatteryRing({required this.reading});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final p = reading.percent ?? 0;
+    final color = p < .2
+        ? cs.error
+        : p < .5
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFF22C55E);
+    return Tooltip(
+      message: 'Pin: ${reading.value}',
+      child: Semantics(
+        label: 'Pin ${reading.value}',
+        excludeSemantics: true,
+        child: SizedBox(
+          width: 38,
+          height: 38,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              SizedBox.expand(
+                child: CircularProgressIndicator(
+                  value: p,
+                  strokeWidth: 3.5,
+                  strokeCap: StrokeCap.round,
+                  color: color,
+                  backgroundColor: cs.surfaceContainerHighest,
+                ),
+              ),
+              Text.rich(
+                TextSpan(
+                  text: '${(p * 100).round()}',
+                  children: const [TextSpan(text: '%', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w700))],
+                ),
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: p < .2 ? cs.error : cs.onSurface),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

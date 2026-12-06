@@ -22,7 +22,12 @@ class Reading {
   final String value;
   final IconData icon;
   final bool alert;
-  const Reading(this.label, this.value, this.icon, this.alert);
+
+  /// Pin dạng số: 0..1 (vẽ vòng tròn); null với các thông số khác và pin chỉ báo "Ổn/Sắp hết".
+  final double? percent;
+  const Reading(this.label, this.value, this.icon, this.alert, {this.percent});
+
+  bool get isBattery => label == 'Pin';
 }
 
 class Channel {
@@ -489,7 +494,7 @@ class Device {
     final b = state['battery'];
     final low = state['battery_low'];
     if (b is num) {
-      out.add(Reading('Pin', '${b.round()}%', b < 20 ? Icons.battery_alert : Icons.battery_full, b < 20));
+      out.add(Reading('Pin', '${b.round()}%', b < 20 ? Icons.battery_alert : Icons.battery_full, b < 20, percent: (b / 100).clamp(0, 1).toDouble()));
     } else if (low is bool) {
       out.add(Reading('Pin', low ? 'Sắp hết' : 'Ổn', low ? Icons.battery_alert : Icons.battery_full, low));
     }

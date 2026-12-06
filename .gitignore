@@ -4,3 +4,10 @@
 # Khoá service account Firebase (FCM) — không đưa vào git
 secrets/*
 !secrets/.gitkeep
+
+# Bản sao lưu database và cấu hình máy chủ — không đưa vào git
+/*.sql.gz
+/msmart-server-config-*.zip
+
+# Bản sao lưu database và .env tải từ server
+/backups/

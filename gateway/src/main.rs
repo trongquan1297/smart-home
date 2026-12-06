@@ -329,7 +329,8 @@ async fn handle_cmd(text: &str, base: &str, mqtt: &AsyncClient, reply_tx: &mpsc:
             let time = v.get("time").and_then(Value::as_u64).unwrap_or(0).min(MAX_PERMIT_SECONDS);
             let topic = format!("{base}/bridge/request/permit_join");
             info!("cmd -> {topic} time={time}");
-            if let Err(e) = mqtt.publish(topic, QoS::AtLeastOnce, false, json!({ "time": time }).to_string()).await {
+            // Payload tương thích cả Z2M 1.x (cần `value` bool) lẫn 2.x (dùng `time` giây). time=0 -> đóng.
+            if let Err(e) = mqtt.publish(topic, QoS::AtLeastOnce, false, json!({ "value": time > 0, "time": time }).to_string()).await {
                 warn!("publish failed: {e}");
             }
         }

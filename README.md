@@ -56,7 +56,19 @@ TOKEN=$(curl -s localhost:8080/v1/auth/login -H 'content-type: application/json'
 curl -s localhost:8080/v1/homes -H "authorization: Bearer $TOKEN"
 ```
 
-## Triển khai lên máy chủ (đã làm: 10.60.1.14)
+## Production chạy trên Pi (từ 2026-12-05)
+
+Backend + Postgres chạy ngay trên Pi 4 tại nhà, cạnh Zigbee2MQTT/gateway/addon, bằng [`edge/docker-compose.cloud.yml`](edge/docker-compose.cloud.yml) (project `msmart-cloud`, thư mục `/home/pi/msmart/edge`). Máy chủ 10.60.1.14 bên dưới đã tắt.
+
+- Công khai qua Cloudflare Tunnel do `cloudflared` (dịch vụ systemd trên Pi) giữ: hostname API phải trỏ tới `http://localhost:18080`. Backend chỉ nghe `127.0.0.1:18080`, nên `TRUSTED_IP_HEADER=CF-Connecting-IP` an toàn.
+- Gateway và addon trên Pi nối thẳng `ws://127.0.0.1:18080/gw/ws`: vẫn điều khiển được trong nhà khi mất Internet (app ở ngoài thì không vào được).
+- Bí mật: `edge/.env.cloud` (chmod 600) và `/home/pi/msmart/secrets/` (`fcm.json`, khoá Apple `.p8`; chủ uid 10001, chmod 400).
+- Giảm ghi thẻ nhớ: không lưu log container, `RUST_LOG=warn`, Postgres `synchronous_commit=off` (mất điện đột ngột có thể mất vài giây thay đổi cuối, dữ liệu không hỏng), checkpoint 30 phút, nén WAL, không ghi file log.
+- Không build trên Pi: build image `linux/arm64` trên máy dev rồi `docker save | ssh pi@<ip> docker load`, sau đó `docker compose --env-file .env.cloud -f docker-compose.cloud.yml up -d --no-build`.
+- Pi không có đồng hồ thời gian thực: phải đồng bộ NTP được (đã đặt `time.cloudflare.com`, `time.google.com` trong `/etc/systemd/timesyncd.conf.d/msmart.conf`), sai giờ làm hỏng lịch ngữ cảnh, token đăng nhập và FCM.
+- Sao lưu định kỳ ra khỏi Pi (thẻ nhớ hỏng = mất dữ liệu): `docker compose --env-file .env.cloud -f docker-compose.cloud.yml exec -T postgres pg_dump -U smart -d smart | gzip > smart-$(date +%Y%m%d).sql.gz`.
+
+## Triển khai lên máy chủ (cũ, đã tắt: 10.60.1.14)
 
 Thư mục `/opt/msmart` (SSH: `ssh -J root@113.20.103.158 root@10.60.1.14`), project Docker `smarthome`, chạy cùng máy với các dịch vụ khác nên **không dùng 8080/8081/5432** (thuộc `shop-api` và Postgres 13).
 
