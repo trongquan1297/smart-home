@@ -2,7 +2,6 @@ mod access;
 mod account;
 mod alerts;
 mod automation;
-mod camera;
 mod auth;
 mod client_ws;
 mod error;

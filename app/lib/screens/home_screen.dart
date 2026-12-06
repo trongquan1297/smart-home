@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 
 import '../app_model.dart';
 import '../models.dart';
-import 'cameras_screen.dart';
 import 'purifier_screen.dart';
 import 'device_edit_dialog.dart';
 import '../widgets/ui.dart';
@@ -79,11 +78,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _open(BuildContext context, Widget page) => Navigator.push(context, MaterialPageRoute(builder: (_) => page));
 
-  /// Một nút + cho mọi loại thiết bị: hỏi loại trước (Zigbee / camera), rồi mở luồng thêm tương ứng.
+  /// Một nút + cho mọi loại thiết bị: hỏi loại trước (Zigbee / máy lọc nước), rồi mở luồng thêm tương ứng.
   Future<void> _addDevice(BuildContext context) async {
     final kind = await showCenterSheet<String>(context: context, builder: (c) => const _AddKindSheet());
     if (kind == null || !context.mounted) return;
-    if (kind == 'camera') return showAddCameraSheet(context);
     if (kind == 'purifier') return showAddPurifierSheet(context);
     if (!context.read<AppModel>().gatewayOnline) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Bộ điều khiển trung tâm đang offline: cần online mới ghép được thiết bị')));
@@ -203,21 +201,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: const Icon(Icons.more_vert_rounded),
                     onSelected: (v) => _open(context, switch (v) {
                       'members' => const MembersScreen(),
-                      'cameras' => const CamerasScreen(),
                       'matter' => const MatterScreen(),
                       'speakers' => const SpeakersScreen(),
                       _ => const GatewaysScreen(),
                     }),
                     itemBuilder: (_) => [
-                      if (home.canRunScenes)
-                        const PopupMenuItem(
-                          value: 'cameras',
-                          child: ListTile(
-                            leading: IconBadge(Icons.videocam_rounded, colors: Vivid.info, size: 32),
-                            title: Text('Camera'),
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
                       const PopupMenuItem(
                         value: 'members',
                         child: ListTile(
@@ -275,7 +263,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPickScene: () => _pickScene(context),
                     onDisarm: m.disarm,
                   ),
-                  if (m.cameras.isNotEmpty) _CameraStrip(cameras: m.cameras, onAll: () => _open(context, const CamerasScreen())),
                   if (!m.gatewayOnline && m.devices.isEmpty)
                     _EmptyBlock(
                       icon: Icons.router_outlined,
@@ -1272,83 +1259,7 @@ class _EmptyBlock extends StatelessWidget {
   Widget build(BuildContext context) => EmptyState(icon: icon, colors: Vivid.gateway, title: title, info: message, action: action);
 }
 
-/// Dải camera ngang trên màn hình căn hộ: chạm để xem trực tiếp.
-class _CameraStrip extends StatelessWidget {
-  final List<Camera> cameras;
-  final VoidCallback onAll;
-  const _CameraStrip({required this.cameras, required this.onAll});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SectionHeader(
-            icon: Icons.videocam_rounded,
-            colors: Vivid.info,
-            title: 'Camera',
-            trailing: TextButton(onPressed: onAll, child: const Text('Tất cả')),
-          ),
-          SizedBox(
-            height: 128,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: cameras.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (_, i) {
-                final c = cameras[i];
-                return SizedBox(
-                  width: 192,
-                  child: Card(
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () => openCamera(context, c),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          CameraThumb(camera: c),
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: Container(
-                              padding: const EdgeInsets.fromLTRB(10, 14, 10, 8),
-                              decoration: const BoxDecoration(
-                                gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Colors.black87]),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.circle, size: 8, color: c.online ? const Color(0xFF22C55E) : const Color(0xFFEF4444)),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Text(
-                                      c.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Chọn loại thiết bị cần thêm. Sau này thêm loại mới (addon khác) chỉ cần thêm một dòng ở đây.
+/// Chọn loại thiết bị cần thêm. Thêm loại mới chỉ cần thêm một dòng ở đây.
 class _AddKindSheet extends StatelessWidget {
   const _AddKindSheet();
 
@@ -1376,7 +1287,6 @@ class _AddKindSheet extends StatelessWidget {
             Text('Thêm thiết bị', style: tt.titleLarge),
             const SizedBox(height: 16),
             option('zigbee', Icons.toggle_on_rounded, Vivid.device, 'Thiết bị Zigbee', 'Công tắc, ổ cắm, rèm, cảm biến…'),
-            option('camera', Icons.videocam_rounded, Vivid.info, 'Camera', 'Camera Wi‑Fi ONVIF / RTSP'),
             option('purifier', Icons.water_drop_rounded, Vivid.water, 'Máy lọc nước', 'Karofi có Bluetooth: TDS, tuổi thọ lõi lọc'),
           ],
         ),

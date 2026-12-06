@@ -24,8 +24,6 @@ const KEEP_DAYS: i32 = 30;
 pub enum Event {
     Presence,
     DoorOpen,
-    /// Camera báo chuyển động (khoá theo id camera).
-    Motion,
     /// Máy lọc nước báo lỗi / lõi lọc sắp hết hạn (purifier.rs).
     PurifierError,
     FilterLow,
@@ -36,7 +34,6 @@ impl Event {
         match self {
             Event::Presence => "presence",
             Event::DoorOpen => "door_open",
-            Event::Motion => "camera_motion",
             Event::PurifierError => "purifier_error",
             Event::FilterLow => "filter_low",
         }
@@ -61,7 +58,6 @@ pub fn texts(ev: Event, device: &str, scene: &str) -> (String, String) {
     match ev {
         Event::Presence => ("Phát hiện có người".into(), format!("{device} vừa phát hiện chuyển động · chế độ \"{scene}\"")),
         Event::DoorOpen => ("Cửa vừa mở".into(), format!("{device} vừa mở · chế độ \"{scene}\"")),
-        Event::Motion => ("Camera phát hiện chuyển động".into(), device.to_string()),
         Event::PurifierError | Event::FilterLow => (String::new(), device.to_string()),
     }
 }

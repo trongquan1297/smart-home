@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Multi-tenant smart home system ("MSmart"): Flutter app → Rust/Postgres cloud backend ← in-home Rust agents → Zigbee2MQTT / cameras / purifiers / Cast speakers.
+Multi-tenant smart home system ("MSmart"): Flutter app → Rust/Postgres cloud backend ← one in-home Rust gateway → Zigbee2MQTT / Matter / Cast speakers / Bluetooth purifiers. (Camera support was removed in 2026-12; the `cameras` table remains in the database only.)
 
 `README.md` (features, behavior rules, API table, deployment) and `docs/ARCHITECTURE.md` (design rationale, security, known limits per feature) are detailed and written in Vietnamese. Code comments, UI strings and docs are Vietnamese; keep new ones consistent. When changing a feature's behavior, update its section in both.
 
@@ -17,11 +17,13 @@ docker compose up -d --build postgres backend mosquitto zigbee-sim
 docker compose up -d --build gateway
 ```
 
-Backend is on `:8080`, the fake Zigbee2MQTT web UI on `:8081`. Other profiles: `matter`, `cast-sim` (needs `CAST_GATEWAY_TOKEN`), `camera` (needs `ADDON_GATEWAY_TOKEN`), `hardware`, `tunnel`. `docker-compose.server.yml` is the override for the deployed server; `edge/` holds the real in-home compose files and `edge/deploy-pi.sh`.
+Backend is on `:8080`, the fake Zigbee2MQTT web UI on `:8081`. Other profiles: `matter`, `cast-sim` (needs `CAST_GATEWAY_TOKEN`), `hardware`, `tunnel`. `edge/` holds the real in-home compose files and `edge/deploy-pi.sh`.
 
-### Rust (`backend/`, `gateway/`, `addons/msmart/`)
+Production: the backend runs from Docker Hub image `newmoon22/msmart-gateway:latest` (despite the name it is the **backend**, `linux/amd64`) on the server; the edge device is aarch64 and never builds images itself — build `linux/arm64` here, then `docker save | ssh … docker load` and `docker compose up -d --no-build`. See README "Production".
 
-Three independent crates with no workspace; run cargo inside each directory.
+### Rust (`backend/`, `gateway/`)
+
+Two independent crates with no workspace; run cargo inside each directory.
 
 ```bash
 cargo build
@@ -30,7 +32,7 @@ cargo test renter_sits_between      # single test by name substring
 cargo clippy
 ```
 
-All tests are in-file unit tests and need no database. Queries use runtime `sqlx::query*` functions, so building needs no `DATABASE_URL`. Without a local toolchain, use a container (`addons/msmart` also needs the D-Bus dev packages for `btleplug`, see its Dockerfile):
+All tests are in-file unit tests and need no database. Queries use runtime `sqlx::query*` functions, so building needs no `DATABASE_URL`. Without a local toolchain, use a container (`gateway` also needs `libdbus-1-dev pkg-config` for `btleplug`, see its Dockerfile):
 
 ```powershell
 docker run --rm -v "${PWD}/backend:/app" -w /app rust:1-bookworm cargo test
@@ -54,15 +56,14 @@ Compile-time defines: `API_URL`, `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_SERVER_CLIENT_I
 
 ### Gateway protocol
 
-In-home agents sit behind NAT, so they dial **out** to the backend over one WebSocket (`/gw/ws`), each authenticated with a per-gateway token. Both `gateway/` (Zigbee, Matter, Cast) and `addons/msmart/` (cameras, purifiers) speak this same JSON `type`-tagged protocol:
+The in-home `gateway/` sits behind NAT, so it dials **out** to the backend over one WebSocket (`/gw/ws`), authenticated with a per-gateway token, and speaks a JSON `type`-tagged protocol:
 
-- On connect an agent sends `hello {caps}` (`z2m`, `cast`, `camera`, `purifier`). `backend/src/hub.rs` routes commands by capability; an agent with no declared caps is treated as a legacy Zigbee gateway.
-- Upstream `devices` / `state` / `availability` and downstream `set` are the generic device path. The addon exposes purifiers through it, so backend, app and Google Home handle them as ordinary devices.
-- Request/response messages (`matter_*`, `cast_scan`, `cam_*`, `pur_*`) are correlated by `id` through the hub's pending map.
+- On connect it sends `hello {caps}` (`z2m`, `cast`, `purifier`). `backend/src/hub.rs` routes commands by capability; a gateway with no declared caps is treated as a legacy Zigbee gateway.
+- Upstream `devices` / `state` / `availability` and downstream `set` are the generic device path. Bluetooth purifiers (`gateway/src/purifier`, `PURIFIER_ENABLED=1`) go through it too, so backend, app and Google Home handle them as ordinary devices; `set` for a `karofi-*` name goes to the Bluetooth module instead of MQTT.
+- The backend treats every `devices` message as the gateway's **complete** device list and deletes rows missing from it. The gateway therefore merges Zigbee2MQTT and purifier devices into one message (`devices_msg` in `gateway/src/main.rs`) and withholds it while the Z2M list is unknown or empty.
+- Request/response messages (`matter_*`, `cast_scan`, `pur_*`) are correlated by `id` through the hub's pending map.
 
-A protocol change touches both sides: `backend/src/gateway_ws.rs` plus the agent. Deployed agents and app builds can be older than the backend, so keep messages and API fields backward compatible.
-
-New addon device type: a module in `addons/msmart/src/`, a field on `Hub`, a capability in `caps()` and a branch in `dispatch()` in its `main.rs`.
+A protocol change touches both sides: `backend/src/gateway_ws.rs` plus `gateway/`. Deployed gateways and app builds can be older than the backend, so keep messages and API fields backward compatible.
 
 ### Backend
 
@@ -86,6 +87,6 @@ New addon device type: a module in `addons/msmart/src/`, a field on `Hub`, a cap
 ## Constraints
 
 - No vendor-specific logic for Zigbee devices: classification (`kind_of`) and UI derive from `exposes`.
-- Camera passwords are stored only on the addon, never in the cloud database. Member coordinates never leave the phone (only inside/outside). Matter pairing codes are not stored or logged.
+- Member coordinates never leave the phone (only inside/outside). Matter pairing codes are not stored or logged.
 - The simulators in `infra/` are the only verification for most hardware paths; do not describe behavior as verified on real devices on the strength of simulator runs.
 - `edge/` compose files deliberately disable logging and minimize SD card writes.

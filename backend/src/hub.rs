@@ -53,7 +53,7 @@ impl Hub {
         }
     }
 
-    /// Gateway có Zigbee2MQTT / Matter bridge. Gateway chỉ làm loa Cast hoặc addon camera thì không.
+    /// Gateway có Zigbee2MQTT / Matter bridge. Gateway chỉ làm loa Cast / máy lọc nước (không có `z2m`) thì không.
     /// Chưa khai báo khả năng (gateway rất cũ, hoặc chưa kịp gửi hello) = coi là gateway Zigbee.
     fn cast_only(c: &GwConn) -> bool {
         let caps = c.caps.lock().unwrap();
@@ -64,12 +64,7 @@ impl Hub {
         c.caps.lock().unwrap().iter().any(|x| x == cap)
     }
 
-    /// Mọi addon camera đang kết nối của căn hộ.
-    pub fn camera_gateways_for_home(&self, home_id: Uuid) -> Vec<Uuid> {
-        self.gateways.iter().filter(|g| g.home_id == home_id && Self::has_cap(&g, "camera")).map(|g| *g.key()).collect()
-    }
-
-    /// Mọi addon đang kết nối của căn hộ đọc được máy lọc nước Bluetooth.
+    /// Mọi gateway đang kết nối của căn hộ đọc được máy lọc nước Bluetooth (khả năng `purifier`).
     pub fn purifier_gateways_for_home(&self, home_id: Uuid) -> Vec<Uuid> {
         self.gateways.iter().filter(|g| g.home_id == home_id && Self::has_cap(&g, "purifier")).map(|g| *g.key()).collect()
     }

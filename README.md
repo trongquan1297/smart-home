@@ -10,9 +10,8 @@ Giải pháp nhà thông minh đa khách hàng (multi-tenant): app Flutter → b
 | Thư mục | Nội dung |
 |---|---|
 | `backend/` | API Rust (axum + sqlx + Postgres): auth, tenant/căn hộ/phòng/thiết bị/thành viên, WebSocket realtime |
-| `gateway/` | Agent Rust chạy trên Pi: cầu nối MQTT cục bộ ⇄ WebSocket lên cloud |
+| `gateway/` | Agent Rust chạy trong nhà, **một token cho mọi thiết bị**: cầu nối Zigbee2MQTT ⇄ WebSocket lên cloud, Matter bridge, loa Google Cast, máy lọc nước Karofi qua Bluetooth |
 | `app/` | App Flutter (Android/iOS) |
-| `addons/msmart/` | **Addon trong nhà duy nhất** (Rust, một container, một token): mọi thiết bị không đi qua Zigbee — hiện có camera Wi‑Fi (go2rtc + ONVIF — xem trực tiếp, PTZ, cảnh báo chuyển động) và máy lọc nước Karofi qua Bluetooth |
 | `infra/` | Cấu hình Mosquitto, Zigbee2MQTT, **bộ giả lập Zigbee2MQTT có frontend web** |
 | `edge/` | `docker-compose` triển khai thật trên Pi |
 | `scripts/` | `bootstrap-dev.sh` tạo dữ liệu mẫu |
@@ -56,12 +55,17 @@ TOKEN=$(curl -s localhost:8080/v1/auth/login -H 'content-type: application/json'
 curl -s localhost:8080/v1/homes -H "authorization: Bearer $TOKEN"
 ```
 
-## Production chạy trên Pi (từ 2026-12-05)
+## Production (từ 2026-12-06)
 
-Backend + Postgres chạy ngay trên Pi 4 tại nhà, cạnh Zigbee2MQTT/gateway/addon, bằng [`edge/docker-compose.cloud.yml`](edge/docker-compose.cloud.yml) (project `msmart-cloud`, thư mục `/home/pi/msmart/edge`). Máy chủ 10.60.1.14 bên dưới đã tắt.
+- **Backend + Postgres**: máy chủ `157.66.218.176`, thư mục `/opt/msmart`. Backend chạy image Docker Hub `newmoon22/msmart-gateway:latest` (tên image là `msmart-gateway` nhưng chứa **backend**, `linux/amd64`). Build trên máy dev: `docker buildx build --platform linux/amd64 -t newmoon22/msmart-gateway:latest --push backend`, rồi trên máy chủ `docker compose pull backend && docker compose up -d backend`.
+- **Edge** (Zigbee2MQTT, Mosquitto, Matterbridge, gateway gồm loa Cast + máy lọc nước): bộ điều khiển i.MX (aarch64) `192.168.1.9`, thư mục `/media/userdata/msmart/edge`. Không build trên máy này: build `linux/arm64` trên máy dev, `docker save smarthome-gateway:local | gzip | ssh root@<ip> 'gunzip | docker load'`, rồi `docker compose up -d --no-build gateway`. Máy này có hệ thống tệp gốc nằm trong RAM (sửa `/etc` mất khi khởi động lại) và D-Bus chỉ cho root gọi BlueZ, nên gateway chạy root trong container và tự bật nguồn Bluetooth.
+
+### Production trên Pi (2026-12-05, đã thay bằng máy chủ trên)
+
+Backend + Postgres từng chạy ngay trên Pi 4 tại nhà bằng [`edge/docker-compose.cloud.yml`](edge/docker-compose.cloud.yml) (project `msmart-cloud`). Giữ lại để dùng khi muốn chạy backend trong nhà:
 
 - Công khai qua Cloudflare Tunnel do `cloudflared` (dịch vụ systemd trên Pi) giữ: hostname API phải trỏ tới `http://localhost:18080`. Backend chỉ nghe `127.0.0.1:18080`, nên `TRUSTED_IP_HEADER=CF-Connecting-IP` an toàn.
-- Gateway và addon trên Pi nối thẳng `ws://127.0.0.1:18080/gw/ws`: vẫn điều khiển được trong nhà khi mất Internet (app ở ngoài thì không vào được).
+- Gateway trên Pi nối thẳng `ws://127.0.0.1:18080/gw/ws`: vẫn điều khiển được trong nhà khi mất Internet (app ở ngoài thì không vào được).
 - Bí mật: `edge/.env.cloud` (chmod 600) và `/home/pi/msmart/secrets/` (`fcm.json`, khoá Apple `.p8`; chủ uid 10001, chmod 400).
 - Giảm ghi thẻ nhớ: không lưu log container, `RUST_LOG=warn`, Postgres `synchronous_commit=off` (mất điện đột ngột có thể mất vài giây thay đổi cuối, dữ liệu không hỏng), checkpoint 30 phút, nén WAL, không ghi file log.
 - Không build trên Pi: build image `linux/arm64` trên máy dev rồi `docker save | ssh pi@<ip> docker load`, sau đó `docker compose --env-file .env.cloud -f docker-compose.cloud.yml up -d --no-build`.
@@ -173,59 +177,28 @@ Menu ⋮ → **Loa thông báo** (quản trị): "Thêm loa" quét mạng LAN c�
 - **TTS dùng endpoint Google Translate không chính thức** (`translate.google.com/translate_tts`): không có tài liệu, có thể bị đổi hoặc chặn bất cứ lúc nào, và dùng ngoài trình duyệt có thể trái điều khoản dịch vụ của Google. Đổi nguồn bằng biến `TTS_URL_TEMPLATE` của gateway (đặt `{text}` là chỗ chèn câu đã mã hoá URL), ví dụ trỏ tới dịch vụ TTS riêng hoặc Google Cloud Text-to-Speech qua một proxy nhỏ.
 - Mỗi loa đọc từng câu một (xếp hàng); khi đọc, loa tạm dừng nhạc đang phát. Câu tối đa 140 ký tự.
 
-## Addon trong nhà (camera, máy lọc nước, …)
+## Máy lọc nước Karofi (Bluetooth) trong gateway
 
-Mọi thiết bị không đi qua Zigbee dùng **một addon duy nhất**: [`addons/msmart`](addons/msmart) (image `smarthome-addon`, project compose `msmart-addon`), chạy cạnh [go2rtc](https://github.com/AlexxIT/go2rtc) trên một máy Linux trong nhà (Pi, NAS, mini PC), kết nối ra cloud bằng **một** token gateway riêng. Không cần Zigbee.
+Gateway đọc máy lọc nước Karofi có Bluetooth (bộ điều khiển Makipos, tên quảng bá `TCM-*`) — cùng container, cùng token với Zigbee/Matter/loa Cast, khai báo thêm khả năng `purifier` trong `hello.caps`. Bật bằng `PURIFIER_ENABLED=1` (mặc định bật trong `edge/docker-compose.yml`). Mã ở [`gateway/src/purifier`](gateway/src/purifier). Giao thức viết lại từ tích hợp Home Assistant mã nguồn mở [luuquangvu/karofi](https://github.com/luuquangvu/karofi) (do cộng đồng tìm hiểu, Karofi không công bố; model khác/firmware mới có thể báo khác).
 
-- Mỗi loại thiết bị là một module trong `addons/msmart/src/` (`camera/`, `purifier/`), khai báo một khả năng trong `hello.caps`; backend định tuyến lệnh theo khả năng đó. Bật/tắt bằng `ADDON_DEVICES` (mặc định `camera,purifier`).
-- **Thêm loại thiết bị mới**: tạo module (`load` / `run` / `on_connect` / `handle`), thêm một trường vào `Hub`, một khả năng trong `caps()` và một nhánh trong `dispatch()` ở `src/main.rs`; thiết bị dạng cảm biến/công tắc nên gửi `devices` / `state` / `availability` và nhận `set` như gateway Zigbee để backend, app, Google Home dùng lại đường xử lý sẵn có (xem máy lọc nước).
-- Dữ liệu tại chỗ ở volume `msmart-addon_addon-data` (`/data`): `cameras.json` (có mật khẩu camera), `purifiers.json`, … Sao lưu volume này.
-
-Triển khai trên máy trong nhà ([`edge/docker-compose.addon.yml`](edge/docker-compose.addon.yml), cần `network_mode: host`): ghi `CLOUD_WS_URL` và `GATEWAY_TOKEN` vào `edge/.env.addon` (chmod 600), rồi
-
-```bash
-cd edge && docker compose --env-file .env.addon -f docker-compose.addon.yml up -d --build
-```
-
-Hoặc từ máy dev: `edge/deploy-pi.sh pi@<ip-pi> --addon`. Lần đầu từ bản cũ (project `smarthome-camera`), script tự đổi `.env.camera` → `.env.addon`, chép dữ liệu sang volume mới (giữ volume cũ để dự phòng) và gỡ project cũ.
-
-### Camera Wi‑Fi
-
-- **Thêm camera**: app → ⋮ → Camera → **+**. Bấm "Tìm camera trong mạng" (ONVIF WS-Discovery) hoặc nhập IP + cổng ONVIF; camera không có ONVIF thì nhập URL RTSP (không có PTZ/cảnh báo). Addon thử kết nối thật trước khi lưu: sai mật khẩu, sai địa chỉ, chưa bật ONVIF đều báo lỗi rõ.
-- **Mật khẩu camera chỉ nằm ở addon** (`/data/cameras.json`, quyền 600). Cloud chỉ lưu tên, phòng, địa chỉ hiển thị, hãng/model và khả năng (PTZ, sự kiện). Mất volume dữ liệu addon = phải thêm lại camera.
-- **Xem trực tiếp**: WebRTC đi thẳng điện thoại ↔ go2rtc; máy chủ chỉ chuyển SDP offer/answer. Không nối được trong ~8 giây (NAT đối xứng, một số mạng 4G) thì app chuyển sang **ảnh chụp ~1 giây/lần qua máy chủ**. Chuyển tiếp cổng 8555 (UDP+TCP) trên router về máy chạy addon giúp nối thẳng ổn định hơn.
-- **PTZ**: giữ nút mũi tên / zoom để quay, thả ra để dừng (ONVIF ContinuousMove + Stop, camera tự dừng sau 2 giây nếu lệnh dừng bị lạc). go2rtc không có PTZ nên addon tự gọi ONVIF.
-- **Cảnh báo chuyển động**: addon đăng ký sự kiện ONVIF (PullPoint), mỗi lần chuyển từ "không" sang "có chuyển động" thì cloud lưu thông báo, đẩy realtime + FCM; tối đa 1 lần/phút mỗi camera, bật/tắt theo từng camera. Chạm thông báo để mở camera.
-- Quyền: thành viên trở lên xem/PTZ; chỉ quản trị thêm/sửa/xoá. Khách thuê và khách xem không thấy camera.
-
-Chạy thử với **camera ONVIF giả lập** (PTZ + sự kiện + video test, không cần camera thật): tạo gateway trong app (đặt tên "Addon"), rồi
-
-```bash
-COMPOSE_PROFILES=sim,camera ADDON_GATEWAY_TOKEN=<token> docker compose up -d --build
-```
-
-Trang camera giả: http://localhost:8090 (tài khoản `admin` / `camera-sim-pass`, bấm "Mô phỏng chuyển động"). Trong app thêm camera địa chỉ `camera-sim`, cổng `8000`.
-
-### Máy lọc nước Karofi (Bluetooth)
-
-Addon đọc máy lọc nước Karofi có Bluetooth (bộ điều khiển Makipos, tên quảng bá `TCM-*`) — cùng container, cùng token, khả năng `purifier`. Giao thức viết lại từ tích hợp Home Assistant mã nguồn mở [luuquangvu/karofi](https://github.com/luuquangvu/karofi) (do cộng đồng tìm hiểu, Karofi không công bố; model khác/firmware mới có thể báo khác). Chưa kiểm thử với máy lọc thật trong repo này.
-
-- **Thêm máy**: app → **+** → Máy lọc nước → addon quét Bluetooth ~8 giây → chọn máy, đặt tên/phòng. Addon phải kết nối và đọc được số liệu thật thì mới lưu (`/data/purifiers.json`, chỉ có địa chỉ MAC).
-- Trên cloud, máy lọc là một **thiết bị bình thường** (`devices.kind = 'purifier'`, `ieee_address` = MAC): addon gửi `devices` / `state` / `availability` như gateway Zigbee. Trạng thái: `tds` (ppm), `quality` (good < 50 · fair ≤ 150 · poor), `filters[]` (`percent` = mức thấp hơn giữa theo lịch `iro_lTime/iro_hsd` và theo giờ chạy `iro_rtr/iro_rtt`, `days_left`, `hours_left`…), `filter_min`, `errors[]`, và `hydrogen` / `water_mode` với máy có.
+- **Thêm máy**: app → **+** → Máy lọc nước → gateway quét Bluetooth ~8 giây → chọn máy, đặt tên/phòng. Gateway phải kết nối và đọc được số liệu thật thì mới lưu (`/data/purifiers.json` trong volume `gateway-data`, chỉ có địa chỉ MAC).
+- Trên cloud, máy lọc là một **thiết bị bình thường** (`devices.kind = 'purifier'`, `ieee_address` = MAC). Gateway gộp máy lọc vào **cùng một** bản tin `devices` với danh sách Zigbee2MQTT (cloud coi mỗi bản tin là toàn bộ thiết bị của gateway, thiếu là xoá); chưa nhận được danh sách Z2M, hoặc Z2M báo danh sách rỗng, thì không gửi để không làm cloud xoá thiết bị Zigbee. Trạng thái: `tds` (ppm), `quality` (good < 50 · fair ≤ 150 · poor), `filters[]` (`percent` = mức thấp hơn giữa theo lịch `iro_lTime/iro_hsd` và theo giờ chạy `iro_rtr/iro_rtt`, `days_left`, `hours_left`…), `filter_min`, `errors[]`, và `hydrogen` / `water_mode` với máy có.
 - **Đọc định kỳ** mỗi `PURIFIER_POLL_SECS` (mặc định 60 s): kết nối, đọc các đặc tính của dịch vụ `12ac`, gửi `{"et":"NP"}` vào `ab02` và nghe notify `ac02`, rồi ngắt. Chỉ gửi trạng thái lên cloud khi có thay đổi. 3 lần đọc hỏng liên tiếp → offline.
-- **Đã thay lõi**: màn máy lọc → nút đặt lại trên lõi → `POST /v1/devices/:id/command {"payload":{"reset_filter":n}}` (thành viên trở lên) → addon ghi `\x01{"et":"CP","pc":"iro_rsft","d":n-1}\x04`.
+- **Đã thay lõi**: màn máy lọc → nút đặt lại trên lõi → `POST /v1/devices/:id/command {"payload":{"reset_filter":n}}` (thành viên trở lên) → gateway ghi `\x01{"et":"CP","pc":"iro_rsft","d":n-1}\x04`.
 - **Cảnh báo** (gửi cả căn hộ, không phụ thuộc ngữ cảnh): máy báo mã lỗi mới (1 bơm chạy quá 5 giờ, 2 nước vào yếu, 4 không có nước, 5 rò nước, 100 TDS cao) và lõi lọc xuống ≤ 10%.
 - **Google Home**: `SENSOR` + `SensorState` — `FilterLifeTime` (% lõi thấp nhất) và `WaterLeak` (mã lỗi 5). Google không có thuộc tính TDS.
 - Gỡ máy: màn máy lọc → ⋮ → Gỡ (`DELETE /v1/devices/:id`, chỉ áp dụng cho máy lọc).
 
-Máy chạy addon cần **BlueZ** và Bluetooth không bị chặn, container mount `/run/dbus` (đã có trong `edge/docker-compose.addon.yml`). Trên Raspberry Pi OS nếu `bluetoothctl show` báo `PowerState: off-blocked`: `sudo rfkill unblock bluetooth`. Addon chạy bằng user `nobody` (65534): dbus-daemon của máy chủ từ chối uid không có trong `/etc/passwd` của máy chủ (uid 10001 của image). Volume dữ liệu tạo từ bản cũ thì chown một lần: `docker run --rm -v msmart-addon_addon-data:/data debian:bookworm-slim chown -R 65534:65534 /data`. Đặt máy chạy addon trong tầm ~10 m của máy lọc. Bluetooth và Wi‑Fi trên Pi dùng chung chip; đọc mỗi phút một lần là nhẹ.
+Máy chạy gateway cần **BlueZ** đang chạy, container mount `/run/dbus` và chạy bằng uid mà chính sách D-Bus của máy chủ cho gọi `org.bluez` (đã có trong `edge/docker-compose.yml`: root, vì nhiều máy chỉ cho root và dbus-daemon từ chối uid không có trong `/etc/passwd` của máy chủ). Adapter đang tắt (`hci0 DOWN`) thì gateway tự bật. Trên Raspberry Pi OS nếu `bluetoothctl show` báo `PowerState: off-blocked`: `sudo rfkill unblock bluetooth`. Đặt máy chạy gateway trong tầm ~10 m của máy lọc. Bluetooth và Wi‑Fi 2.4 GHz dùng chung chip trên Pi: kết nối Bluetooth chập chờn thì dùng dây mạng hoặc Wi‑Fi 5 GHz.
+
+Camera Wi‑Fi (addon go2rtc + ONVIF) **đã bỏ** từ 2026-12-06: backend không còn API `/v1/…/cameras`, app không còn màn Camera. Bảng `cameras` và cột `notifications.camera_id` vẫn giữ trong database (thông báo cũ vẫn hiện trong lịch sử).
 
 ## Chạy với Zigbee2MQTT thật trên Pi 3
 
 1. Cắm dongle, tìm đường dẫn ổn định: `ls /dev/serial/by-id/`.
 2. Sonoff ZBDongle-E đã cấu hình `adapter: ember`; cần firmware **coordinator** EmberZNet ≥ 7.4.x (xem ghi chú trong `infra/zigbee2mqtt/configuration.yaml`). Đặt `network_key`/`pan_id`/`ext_pan_id` ngẫu nhiên.
 3. Trên Pi: `cd edge && cp .env.example .env` → điền `CLOUD_WS_URL` (dạng `wss://api.<domain>/gw/ws`), `GATEWAY_TOKEN`, `ZIGBEE_DEVICE` → `./gen-secrets.sh` (sinh mật khẩu MQTT ngẫu nhiên vào `.env`; Mosquitto không cho kết nối ẩn danh) → `docker compose up -d`.
-   Không build trên Pi: từ máy dev chạy `edge/deploy-pi.sh pi@<ip-pi>` (build image `linux/arm64`, chép qua SSH, `docker compose up -d --no-build` trên Pi; thêm `--addon` cho addon trong nhà, `--no-up` để chỉ chép). Cần SSH bằng khoá; script không ghi đè `.env` và `configuration.yaml` của Z2M trên Pi.
+   Không build trên Pi: từ máy dev chạy `edge/deploy-pi.sh pi@<ip-pi>` (build image `linux/arm64`, chép qua SSH, `docker compose up -d --no-build` trên Pi; `--no-up` để chỉ chép). Cần SSH bằng khoá; script không ghi đè `.env` và `configuration.yaml` của Z2M trên Pi.
 4. Ghép thiết bị: trong app, mở căn hộ → nút **+** (Thêm thiết bị) trên thanh tiêu đề (quản trị căn hộ), rồi reset công tắc theo hướng dẫn của hãng. App bật *Permit join* qua gateway (tối đa 254 giây, đóng popup là tắt), hiện thiết bị vừa vào mạng và cho đặt tên/chọn phòng ngay. Z2M frontend `http://<ip-pi>:8081` vẫn dùng được khi cần.
 
 ### Giảm ghi thẻ nhớ trên Pi
@@ -237,9 +210,9 @@ Thẻ SD hỏng chủ yếu do ghi liên tục (log, dữ liệu cache). Cấu h
 | Docker (mọi file `edge/docker-compose*.yml`) | `logging: none`, `/tmp` của container là tmpfs (RAM) | `docker logs` trống. Gỡ lỗi tạm: `DOCKER_LOG_DRIVER=local docker compose up -d <service>`, xong chạy lại `docker compose up -d` |
 | Mosquitto | `autosave_interval 0`: chỉ lưu bản tin retained khi broker dừng; log chỉ error/warning ra stdout | Broker chết đột ngột → mất retained tới khi Z2M publish lại (`docker compose restart zigbee2mqtt` nếu thiếu thiết bị) |
 | Zigbee2MQTT | `log_output: [console]` (không ghi file log), `log_level: warning`, `cache_state_persistent: false` | Sau khi Z2M khởi động lại, trạng thái trong Z2M trống tới khi thiết bị báo; backend vẫn giữ trạng thái |
-| Gateway, addon trong nhà | `RUST_LOG=warn`, chỉ ra stdout | — |
+| Gateway | `RUST_LOG=warn`, chỉ ra stdout | — |
 
-Vẫn phải ghi (ít, chỉ khi có thay đổi): `database.db`/`coordinator_backup.json`/cấu hình của Z2M, dữ liệu ghép nối Matter (`matterbridge-data`), danh sách camera và máy lọc nước của addon. Đây là dữ liệu cần giữ, nên sao lưu.
+Vẫn phải ghi (ít, chỉ khi có thay đổi): `database.db`/`coordinator_backup.json`/cấu hình của Z2M, dữ liệu ghép nối Matter (`matterbridge-data`), danh sách máy lọc nước của gateway (`gateway-data`). Đây là dữ liệu cần giữ, nên sao lưu.
 
 Mức hệ điều hành (chạy một lần): `sudo ./edge/pi-reduce-writes.sh` — journald chỉ giữ log trong RAM, tắt rsyslog nếu có, đặt Docker mặc định không lưu log (khi chưa có `/etc/docker/daemon.json`), kiểm tra `noatime` và `/tmp`. Thêm `--no-swap` để tắt swap trên thẻ (Pi 3 chỉ có 1 GB RAM, xem `free -m` trước). Khởi động lại Pi sau khi chạy.
 

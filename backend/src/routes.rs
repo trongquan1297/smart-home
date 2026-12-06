@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     access::{self, Role},
     auth::{self, AuthUser},
-    alerts, automation, camera, client_ws, gateway_ws, presence, rules, speak,
+    alerts, automation, client_ws, gateway_ws, presence, rules, speak,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -76,12 +76,6 @@ pub fn router(st: AppState) -> Router {
         .route("/v1/homes/:hid/zigbee/permit-join", post(permit_join))
         .route("/v1/homes/:hid/purifiers", post(crate::purifier::add))
         .route("/v1/homes/:hid/purifiers/scan", post(crate::purifier::scan))
-        .route("/v1/homes/:hid/cameras", get(camera::list).post(camera::add))
-        .route("/v1/homes/:hid/cameras/scan", post(camera::scan))
-        .route("/v1/cameras/:id", patch(camera::update).delete(camera::remove))
-        .route("/v1/cameras/:id/webrtc", post(camera::webrtc))
-        .route("/v1/cameras/:id/snapshot", get(camera::snapshot))
-        .route("/v1/cameras/:id/ptz", post(camera::ptz))
         .route("/v1/homes/:hid/matter", get(matter_info))
         .route("/v1/homes/:hid/matter/pairing", post(matter_pairing))
         .route("/v1/homes/:hid/matter/fabrics/:index", delete(matter_remove_fabric))

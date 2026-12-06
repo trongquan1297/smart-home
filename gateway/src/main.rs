@@ -5,8 +5,11 @@
 //! - Lên cloud: bridge/devices, trạng thái, availability.
 //! - Xuống thiết bị: {"type":"set","friendly_name","payload"} → publish `<base>/<name>/set`.
 //! - Giữ cache để phát lại toàn bộ trạng thái mỗi khi nối lại cloud.
+//! - Thêm (tuỳ chọn): loa Google Cast (`cast`), Matter bridge (`matter`), máy lọc nước Bluetooth (`purifier`,
+//!   bật bằng PURIFIER_ENABLED=1). Mọi thiết bị trong nhà đi qua một gateway, một token.
 mod cast;
 mod matter;
+mod purifier;
 
 use std::{
     collections::HashMap,
@@ -30,6 +33,30 @@ struct Cache {
     states: HashMap<String, Value>,
     online: HashMap<String, bool>,
     permit_info: Option<Value>, // bản tin bridge/info mới nhất
+    /// Thiết bị không qua Zigbee2MQTT (máy lọc nước Bluetooth), gộp vào danh sách gửi cloud.
+    extra_devices: Option<Value>,
+    /// Có Zigbee2MQTT (MQTT bật).
+    mqtt: bool,
+}
+
+/// Bản tin `devices` gửi cloud: Zigbee2MQTT + máy lọc Bluetooth. Cloud coi mỗi bản tin là TOÀN BỘ thiết bị của gateway
+/// (thiếu = xoá), nên không gửi khi:
+/// - MQTT bật mà chưa nhận `bridge/devices` (gateway vừa khởi động);
+/// - Z2M báo danh sách rỗng (vừa khởi động lại, mất dongle) mà có máy lọc: cloud bỏ qua danh sách rỗng, nhưng danh sách
+///   chỉ có máy lọc sẽ làm cloud xoá hết thiết bị Zigbee. Máy lọc vẫn chạy vì cloud đã tạo bản ghi lúc thêm máy.
+fn devices_msg(c: &Cache) -> Option<Value> {
+    let extra = c.extra_devices.as_ref().and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut all = match &c.devices {
+        Some(d) => d.as_array()?.clone(),
+        None if c.mqtt => return None,
+        None => Vec::new(),
+    };
+    let zigbee = all.iter().filter(|d| d.get("type").and_then(Value::as_str) != Some("Coordinator")).count();
+    if (c.mqtt && zigbee == 0 && !extra.is_empty()) || (!c.mqtt && extra.is_empty()) {
+        return None;
+    }
+    all.extend(extra);
+    Some(json!({"type": "devices", "devices": all}))
 }
 
 fn env_or(k: &str, d: &str) -> String {
@@ -69,15 +96,15 @@ async fn main() -> anyhow::Result<()> {
     }
     let (mqtt, mut eventloop) = AsyncClient::new(opts, 128);
 
-    let cache = Arc::new(Mutex::new(Cache::default()));
+    // MQTT_DISABLED=1: gateway chỉ làm loa Cast / máy lọc (máy cùng LAN với loa, không có Zigbee2MQTT).
+    let mqtt_enabled = std::env::var("MQTT_DISABLED").map(|v| v.is_empty() || v == "0").unwrap_or(true);
+    let cache = Arc::new(Mutex::new(Cache { mqtt: mqtt_enabled, ..Default::default() }));
     let (up_tx, up_rx) = mpsc::channel::<String>(256);
     let reply_tx = up_tx.clone(); // trả lời yêu cầu từ cloud (matter_*)
     let matter_cfg = matter::Config::from_env();
     cast::start(); // mDNS tìm loa Cast + máy chủ HTTP phát TTS (tuỳ chọn: không có loa thì không tốn gì)
     info!("matter bridge integration: {}", if matter_cfg.enabled() { "enabled" } else { "disabled (MATTERBRIDGE_URL not set)" });
-
-    // MQTT_DISABLED=1: gateway chỉ làm loa Cast (chạy ở máy cùng LAN với loa, không có Zigbee2MQTT).
-    let mqtt_enabled = std::env::var("MQTT_DISABLED").map(|v| v.is_empty() || v == "0").unwrap_or(true);
+    let purifier = start_purifier(&cache, up_tx.clone())?;
     // MQTT → cache + hàng đợi lên cloud
     if mqtt_enabled {
         let (mqtt, cache, base) = (mqtt.clone(), cache.clone(), base.clone());
@@ -123,8 +150,49 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    cloud_loop(ws_url, token, base, mqtt, cache, up_rx, reply_tx, matter_cfg).await;
+    cloud_loop(ws_url, token, base, mqtt, cache, up_rx, reply_tx, matter_cfg, purifier).await;
     Ok(())
+}
+
+fn truthy(k: &str) -> bool {
+    std::env::var(k).is_ok_and(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+/// Máy lọc nước Bluetooth (PURIFIER_ENABLED=1). Bản tin của module đi qua đây: `devices` được gộp với danh sách Zigbee
+/// (xem `devices_msg`), còn lại chuyển thẳng lên cloud.
+fn start_purifier(cache: &Arc<Mutex<Cache>>, up: mpsc::Sender<String>) -> anyhow::Result<Option<Arc<purifier::Purifiers>>> {
+    if !truthy("PURIFIER_ENABLED") {
+        info!("purifier (bluetooth): disabled (PURIFIER_ENABLED not set)");
+        return Ok(None);
+    }
+    let data = std::path::PathBuf::from(env_or("DATA_DIR", "/data"));
+    std::fs::create_dir_all(&data)?;
+    let (tx, mut rx) = mpsc::channel::<String>(64);
+    let p = Arc::new(purifier::Purifiers::load(data.join("purifiers.json"), tx));
+    info!(purifiers = p.count(), "purifier (bluetooth): enabled");
+    // Danh sách máy lọc phải có trong cache TRƯỚC lần gửi `devices` đầu tiên, nếu không cloud xoá chúng.
+    let list = serde_json::from_str::<Value>(&p.devices_msg()).ok().map(|v| v["devices"].clone());
+    cache.lock().unwrap().extra_devices = list;
+    let cache = cache.clone();
+    tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            let devices = serde_json::from_str::<Value>(&m).ok().filter(|v| v["type"] == "devices");
+            let out = match devices {
+                Some(v) => {
+                    let mut c = cache.lock().unwrap();
+                    c.extra_devices = Some(v["devices"].clone());
+                    devices_msg(&c).map(|d| d.to_string())
+                }
+                None => Some(m),
+            };
+            if let Some(out) = out {
+                let _ = up.try_send(out);
+            }
+        }
+    });
+    let run = p.clone();
+    tokio::spawn(async move { run.run().await });
+    Ok(Some(p))
 }
 
 /// Chuyển một MQTT message của Zigbee2MQTT thành message gửi lên cloud (và cập nhật cache).
@@ -134,8 +202,8 @@ fn to_cloud_msg(base: &str, topic: &str, payload: &[u8], cache: &Mutex<Cache>) -
     if rest == "bridge/devices" {
         let devices: Value = serde_json::from_slice(payload).ok()?;
         devices.as_array()?;
-        c.devices = Some(devices.clone());
-        return Some(json!({"type": "devices", "devices": devices}));
+        c.devices = Some(devices);
+        return devices_msg(&c);
     }
     if rest == "bridge/info" {
         let info: Value = serde_json::from_slice(payload).ok()?;
@@ -213,8 +281,8 @@ const MAX_PERMIT_SECONDS: u64 = 254;
 fn replay(cache: &Mutex<Cache>) -> Vec<String> {
     let c = cache.lock().unwrap();
     let mut out = Vec::new();
-    if let Some(d) = &c.devices {
-        out.push(json!({"type": "devices", "devices": d}).to_string());
+    if let Some(d) = devices_msg(&c) {
+        out.push(d.to_string());
     }
     if let Some(info) = &c.permit_info {
         out.push(permit_msg(info, now_ms()).to_string()); // tính lại số giây còn lại theo giờ hiện tại
@@ -238,11 +306,21 @@ fn safe_name(n: &str) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn cloud_loop(url: String, token: String, base: String, mqtt: AsyncClient, cache: Arc<Mutex<Cache>>, mut up_rx: mpsc::Receiver<String>, reply_tx: mpsc::Sender<String>, matter_cfg: matter::Config) {
+async fn cloud_loop(
+    url: String,
+    token: String,
+    base: String,
+    mqtt: AsyncClient,
+    cache: Arc<Mutex<Cache>>,
+    mut up_rx: mpsc::Receiver<String>,
+    reply_tx: mpsc::Sender<String>,
+    matter_cfg: matter::Config,
+    purifier: Option<Arc<purifier::Purifiers>>,
+) {
     let mut backoff = 1u64;
     loop {
         let started = std::time::Instant::now();
-        match run_session(&url, &token, &base, &mqtt, &cache, &mut up_rx, &reply_tx, &matter_cfg).await {
+        match run_session(&url, &token, &base, &mqtt, &cache, &mut up_rx, &reply_tx, &matter_cfg, purifier.as_ref()).await {
             Ok(()) => info!("cloud connection closed"),
             Err(e) => warn!("cloud connection failed: {e:#}"),
         }
@@ -253,7 +331,17 @@ async fn cloud_loop(url: String, token: String, base: String, mqtt: AsyncClient,
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_session(url: &str, token: &str, base: &str, mqtt: &AsyncClient, cache: &Mutex<Cache>, up_rx: &mut mpsc::Receiver<String>, reply_tx: &mpsc::Sender<String>, matter_cfg: &matter::Config) -> anyhow::Result<()> {
+async fn run_session(
+    url: &str,
+    token: &str,
+    base: &str,
+    mqtt: &AsyncClient,
+    cache: &Mutex<Cache>,
+    up_rx: &mut mpsc::Receiver<String>,
+    reply_tx: &mpsc::Sender<String>,
+    matter_cfg: &matter::Config,
+    purifier: Option<&Arc<purifier::Purifiers>>,
+) -> anyhow::Result<()> {
     let mut req = url.into_client_request()?;
     req.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);
     let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(req)).await.map_err(|_| anyhow::anyhow!("connect timeout"))??;
@@ -270,6 +358,9 @@ async fn run_session(url: &str, token: &str, base: &str, mqtt: &AsyncClient, cac
     if cast::get().is_some_and(|c| c.mdns_ok()) {
         caps.push("cast");
     }
+    if purifier.is_some() {
+        caps.push("purifier");
+    }
     // Mọi lần gửi đều có hạn: bộ đệm TCP đầy (mạng chết) không được treo vòng lặp.
     macro_rules! send {
         ($m:expr) => {
@@ -279,6 +370,9 @@ async fn run_session(url: &str, token: &str, base: &str, mqtt: &AsyncClient, cac
     send!(Message::Text(json!({"type": "hello", "caps": caps}).to_string()));
     for m in replay(cache) {
         send!(Message::Text(m));
+    }
+    if let Some(p) = purifier {
+        p.resend_all(); // online/offline + số liệu cuối của từng máy lọc (đi qua hàng đợi lên cloud)
     }
 
     // Phát hiện kết nối "nửa sống" (vd Pi đổi Wi‑Fi → dây, mạng rớt): gửi vẫn "thành công" vào bộ đệm TCP nên không có lỗi,
@@ -300,7 +394,7 @@ async fn run_session(url: &str, token: &str, base: &str, mqtt: &AsyncClient, cac
                 let inbound = inbound?;
                 last_rx = std::time::Instant::now();
                 match inbound {
-                    Message::Text(t) => handle_cmd(&t, base, mqtt, reply_tx, matter_cfg).await,
+                    Message::Text(t) => handle_cmd(&t, base, mqtt, reply_tx, matter_cfg, purifier).await,
                     Message::Close(_) => return Ok(()),
                     _ => {}
                 }
@@ -309,11 +403,17 @@ async fn run_session(url: &str, token: &str, base: &str, mqtt: &AsyncClient, cac
     }
 }
 
-async fn handle_cmd(text: &str, base: &str, mqtt: &AsyncClient, reply_tx: &mpsc::Sender<String>, matter_cfg: &matter::Config) {
+async fn handle_cmd(text: &str, base: &str, mqtt: &AsyncClient, reply_tx: &mpsc::Sender<String>, matter_cfg: &matter::Config, purifier: Option<&Arc<purifier::Purifiers>>) {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return };
     match v.get("type").and_then(Value::as_str) {
         Some("set") => {
             let (Some(name), Some(payload)) = (v.get("friendly_name").and_then(Value::as_str), v.get("payload").filter(|p| p.is_object())) else { return };
+            // Lệnh cho máy lọc Bluetooth (đặt lại lõi lọc): không đi qua MQTT. Chạy nền vì kết nối Bluetooth mất vài giây.
+            if let Some(p) = purifier.filter(|p| p.owns(name)) {
+                let p = p.clone();
+                tokio::spawn(async move { p.handle(&v).await });
+                return;
+            }
             if !safe_name(name) {
                 warn!("rejected command for unsafe name {name:?}");
                 return;
@@ -356,14 +456,49 @@ async fn handle_cmd(text: &str, base: &str, mqtt: &AsyncClient, reply_tx: &mpsc:
             let Some(cast) = cast::get() else { return };
             tokio::spawn(async move { cast.speak(&v).await });
         }
+        Some("pur_scan") | Some("pur_add") | Some("pur_remove") => {
+            let Some(p) = purifier.cloned() else { return };
+            tokio::spawn(async move { p.handle(&v).await });
+        }
         _ => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pair_event_msg, permit_msg, safe_name};
+    use super::{devices_msg, pair_event_msg, permit_msg, safe_name, Cache};
     use serde_json::json;
+
+    #[test]
+    fn device_list_merges_zigbee_and_purifiers_safely() {
+        let coord = json!({"ieee_address": "0x00", "type": "Coordinator"});
+        let sw = json!({"ieee_address": "0x01", "type": "Router"});
+        let pur = json!({"ieee_address": "AA:BB:CC:11:22:33", "type": "EndDevice"});
+        let ieees = |c: &Cache| -> Option<Vec<String>> {
+            devices_msg(c).map(|m| m["devices"].as_array().unwrap().iter().map(|d| d["ieee_address"].as_str().unwrap().to_owned()).collect())
+        };
+
+        // Chưa có bridge/devices: không gửi (nếu gửi chỉ máy lọc, cloud xoá hết thiết bị Zigbee).
+        let mut c = Cache { mqtt: true, extra_devices: Some(json!([pur])), ..Default::default() };
+        assert_eq!(ieees(&c), None);
+        // Z2M báo danh sách chỉ có coordinator (vừa khởi động lại): vẫn không gửi.
+        c.devices = Some(json!([coord]));
+        assert_eq!(ieees(&c), None);
+        // Bình thường: gộp cả hai.
+        c.devices = Some(json!([coord, sw]));
+        assert_eq!(ieees(&c).unwrap(), ["0x00", "0x01", "AA:BB:CC:11:22:33"]);
+        // Không có máy lọc: y như trước (kể cả danh sách rỗng — cloud tự bỏ qua).
+        c.extra_devices = Some(json!([]));
+        assert_eq!(ieees(&c).unwrap(), ["0x00", "0x01"]);
+        c.devices = Some(json!([]));
+        assert_eq!(ieees(&c).unwrap(), Vec::<String>::new());
+
+        // Không có Zigbee2MQTT (MQTT_DISABLED): chỉ máy lọc; không có máy nào thì không gửi.
+        let mut c = Cache { mqtt: false, extra_devices: Some(json!([pur])), ..Default::default() };
+        assert_eq!(ieees(&c).unwrap(), ["AA:BB:CC:11:22:33"]);
+        c.extra_devices = None;
+        assert_eq!(ieees(&c), None);
+    }
 
     #[test]
     fn permit_seconds_from_z2m_v1_and_v2() {

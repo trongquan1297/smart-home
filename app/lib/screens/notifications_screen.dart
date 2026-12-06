@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 import '../app_model.dart';
 import '../models.dart';
 import '../widgets/ui.dart';
-import 'cameras_screen.dart';
 
 /// Lịch sử cảnh báo cảm biến của căn hộ (30 ngày gần nhất, tối đa 50 dòng). Chỉ thành viên trở lên xem được.
 class NotificationsScreen extends StatefulWidget {
@@ -105,13 +104,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: Text('${n.body}\n${fmtDateTime(n.createdAt)}'),
                     isThreeLine: true,
-                    // Cảnh báo camera: chạm để mở xem trực tiếp camera đó.
-                    onTap: n.cameraId == null
-                        ? null
-                        : () {
-                            final c = context.read<AppModel>().cameras.where((c) => c.id == n.cameraId).firstOrNull;
-                            if (c != null) openCamera(context, c);
-                          },
                   ),
                 );
               },

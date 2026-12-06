@@ -1,4 +1,5 @@
-//! Máy lọc nước Bluetooth (Karofi) qua addon trong nhà (cùng addon với camera, khả năng `purifier`).
+//! Máy lọc nước Bluetooth (Karofi) qua gateway trong nhà (khả năng `purifier`, xem gateway/src/purifier).
+//! Mã lỗi trả app ("addon offline"…) giữ nguyên chữ "addon" để app cũ vẫn hiểu.
 //!
 //! Máy lọc là một hàng `devices` bình thường (kind = `purifier`, ieee_address = MAC Bluetooth): trạng thái, online/offline,
 //! phòng, Google Home… đi chung đường với thiết bị Zigbee (gateway_ws). File này chỉ lo phần riêng:

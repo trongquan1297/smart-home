@@ -82,7 +82,14 @@ services:
     logging: *logging
     tmpfs: *tmpfs
     depends_on: [mosquitto, matterbridge]
-    network_mode: host # cần để gọi Matterbridge ở 127.0.0.1:8283
+    network_mode: host # cần để gọi Matterbridge ở 127.0.0.1:8283, quét mDNS loa Cast
+    # Máy lọc nước Bluetooth: gateway nói chuyện với BlueZ của máy chủ qua D-Bus hệ thống. Nhiều máy (vd bộ điều khiển i.MX)
+    # chỉ cho root gọi org.bluez, và dbus-daemon từ chối uid không có trong /etc/passwd của máy chủ (uid 10001 của image),
+    # nên chạy bằng root. Không dùng máy lọc: đặt PURIFIER_ENABLED=0 và có thể bỏ dòng user/mount dưới đây.
+    user: "0:0"
+    volumes:
+      - /run/dbus:/run/dbus:ro
+      - gateway-data:/data # purifiers.json: địa chỉ MAC các máy lọc đã thêm
     environment:
       MQTT_HOST: 127.0.0.1
       MQTT_USER: gateway
@@ -95,8 +102,12 @@ services:
       # CAST_HTTP_PORT: "8765"
       # CAST_ADVERTISE_HOST: 192.168.1.10   # chỉ khi Pi có nhiều giao diện mạng và tự chọn sai địa chỉ
       # TTS_URL_TEMPLATE: https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q={text}
+      # Máy lọc nước Karofi qua Bluetooth (cần BlueZ trên máy chủ). Đọc số liệu mỗi PURIFIER_POLL_SECS giây.
+      PURIFIER_ENABLED: ${PURIFIER_ENABLED:-1}
+      PURIFIER_POLL_SECS: ${PURIFIER_POLL_SECS:-60}
       RUST_LOG: warn # log chỉ ra stdout (không ghi file); Docker bỏ đi khi logging none
 
 volumes:
   mosquitto-data:
   matterbridge-data:
+  gateway-data:

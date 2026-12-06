@@ -46,8 +46,6 @@ class AppModel extends ChangeNotifier {
   /// Loa Cast của căn hộ đang mở (thành viên trở lên xem được).
   List<Speaker> speakers = [];
 
-  /// Camera của căn hộ đang mở (thành viên trở lên; khách thuê/khách xem không thấy camera).
-  List<Camera> cameras = [];
 
   /// Số cảnh báo chưa xem của căn hộ đang mở (chấm đỏ trên chuông). Mốc "đã xem" lưu theo (người dùng, căn hộ).
   int unreadAlerts = 0;
@@ -260,7 +258,6 @@ class AppModel extends ChangeNotifier {
     scenes = [];
     rules = [];
     speakers = [];
-    cameras = [];
     unreadAlerts = 0;
     notifyListeners();
   }
@@ -276,7 +273,6 @@ class AppModel extends ChangeNotifier {
       await _loadScenes();
       await _loadRules();
       await _loadSpeakers();
-      await _loadCameras();
       await _loadUnread();
       unawaited(refreshGeofence());
     } catch (e) {
@@ -316,24 +312,6 @@ class AppModel extends ChangeNotifier {
     try {
       await _storage.write(key: _seenKey, value: (upTo ?? DateTime.now()).toUtc().toIso8601String());
     } catch (_) {}
-  }
-
-  Future<void> _loadCameras() async {
-    final h = home;
-    if (h == null || !h.canRunScenes) {
-      cameras = [];
-      return;
-    }
-    try {
-      cameras = await api.cameras(h.id);
-    } catch (_) {
-      // máy chủ cũ chưa có API camera / lỗi mạng: giữ danh sách cũ
-    }
-  }
-
-  Future<void> reloadCameras() async {
-    await _loadCameras();
-    notifyListeners();
   }
 
   Future<void> _loadScenes() async {
@@ -504,13 +482,6 @@ class AppModel extends ChangeNotifier {
       case 'devices_changed':
         reload();
         return;
-      case 'cameras_changed':
-        reloadCameras();
-        return;
-      case 'camera_online':
-        for (final c in cameras) {
-          if (c.id == m['camera_id']) c.online = m['online'] == true;
-        }
       case 'permit_join':
         final s = (m['seconds'] as num?)?.toInt() ?? 0;
         permitUntil = m['open'] == true && s > 0 ? DateTime.now().add(Duration(seconds: s)) : null;

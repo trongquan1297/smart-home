@@ -112,20 +112,14 @@ Gateway (`gateway/src/cast.rs`): luồng mDNS (`mdns-sd`) giữ danh sách loa �
 - Giới hạn/rủi ro: TTS là endpoint không chính thức; CASTV2 chưa thử với thiết bị thật; phát tin làm gián đoạn nhạc đang chạy trên loa; không có hàng đợi bền (gateway mất kết nối hoặc loa tắt lúc đó thì câu bị bỏ); loa phải cùng LAN và truy cập được cổng HTTP của gateway; backend ghi nhận loa theo gateway đầu tiên của căn hộ (`gateway_for_home`).
 - Chưa làm: chọn giọng/tốc độ, âm lượng, cảnh báo khẩn cấp ưu tiên ngắt nhạc, đọc cho thông báo cảm biến (chỉ ngữ cảnh/luật tự chạy), Google Cloud TTS chính thức.
 
-## 4h. Addon trong nhà — camera (go2rtc + ONVIF)
+## 4h. Máy lọc nước Bluetooth trong gateway (trước đây là addon riêng)
 
-Một addon duy nhất (`addons/msmart`, một token gateway) cho mọi thiết bị không đi qua Zigbee; mỗi loại thiết bị là một module và một khả năng trong `hello.caps` (`camera`, `purifier`). Phần dưới là module camera.
+Từ 2026-12-06 mọi thiết bị trong nhà đi qua **một** gateway, một token: Zigbee2MQTT, Matter bridge, loa Cast (§4g) và máy lọc nước Karofi (`gateway/src/purifier`, bật bằng `PURIFIER_ENABLED=1`, khả năng `purifier`). Addon `addons/msmart` và camera (go2rtc + ONVIF) đã bỏ; backend không còn `camera.rs` và các bản tin `cam_*`.
 
-```
- App ──HTTPS (SDP, ảnh, PTZ)──▶ Backend ◀──WSS (outbound)── msmart-addon ──HTTP 127.0.0.1──▶ go2rtc ──RTSP──▶ camera
-  └──────────────── WebRTC (UDP/TCP 8555, ngang hàng) ─────────────────────────────────────────┘     ▲ ONVIF (PTZ, sự kiện)
-```
-
-- Addon là một gateway khai báo `caps: ["camera", "purifier"]` (theo `ADDON_DEVICES`). Hub không coi nó là gateway Zigbee (`gateway_for_home`/`gateway_online` bỏ qua gateway có khai báo khả năng nhưng không có `z2m`).
-- Bản tin cloud → addon: `cam_scan`, `cam_add`, `cam_remove`, `cam_webrtc`, `cam_snapshot` (chờ `cam_reply` cùng `id`, như `matter_*`), `cam_ptz` (không chờ). Addon → cloud: `cam_list` (khi kết nối), `cam_status`, `cam_event` (`motion`). Backend chỉ nhận sự kiện/trạng thái cho camera thuộc đúng addon gửi.
-- Mật khẩu camera đi qua RAM của backend đúng một lần (lúc thêm) rồi chỉ addon lưu. go2rtc nhận URL RTSP qua API, file cấu hình go2rtc gắn chỉ-đọc nên mật khẩu không bị ghi vào đó (go2rtc trả 400 khi không lưu được cấu hình — addon xác nhận luồng bằng `GET /api/streams`). API go2rtc không có xác thực khi gọi từ localhost nên chỉ nghe `127.0.0.1`; RTSP của go2rtc tắt.
-- go2rtc không có PTZ và phát hiện chuyển động (đã đối chiếu tài liệu go2rtc v1.9.15): addon tự làm ONVIF (WS-Security PasswordDigest, bù lệch giờ camera bằng GetSystemDateAndTime).
-- **Chưa kiểm chứng với camera thật**: chỉ thử với camera ONVIF giả lập (`infra/camera-sim`). Camera thật có thể khác ở: xác thực HTTP Digest thay cho WS-Security, tên chủ đề/trường sự kiện chuyển động, PullPoint cần header WS-Addressing khác, giới hạn số subscription.
+- Máy lọc là thiết bị thường (`devices`, `kind = 'purifier'`); lệnh `set` có `friendly_name` `karofi-<mac>` được gateway giao cho module Bluetooth thay vì publish MQTT. `pur_scan` / `pur_add` / `pur_remove` trả `pur_reply` cùng `id` (`purifier.rs` của backend, `hub.purifier_gateways_for_home`).
+- **Danh sách thiết bị gộp**: handler `Devices` của backend coi mỗi bản tin là toàn bộ thiết bị của gateway (`DELETE … NOT (ieee_address = ANY(…))`). Gateway giữ danh sách máy lọc trong cache và luôn gửi Z2M + máy lọc trong một bản tin (`devices_msg`); không gửi khi chưa nhận `bridge/devices` hoặc khi Z2M báo rỗng mà có máy lọc (backend vốn bỏ qua danh sách rỗng, nhưng danh sách chỉ có máy lọc sẽ xoá hết thiết bị Zigbee). Danh sách máy lọc được nạp vào cache trước lần kết nối cloud đầu tiên.
+- BlueZ qua D-Bus hệ thống của máy chủ (mount `/run/dbus`). Một kết nối D-Bus cho cả đời tiến trình (`OnceCell<Manager>`): btleplug 0.11 không đóng kết nối khi drop `Manager`, tạo lại sau mỗi lỗi từng dồn tới giới hạn 256 kết nối/uid của dbus-daemon. Một phiên `bluez-async` riêng (cũng tạo một lần) để bật nguồn adapter khi `hci0` đang tắt.
+- Chạy root trong container trên edge: chính sách D-Bus của nhiều máy chỉ cho root gọi `org.bluez`, và dbus-daemon từ chối uid không có trong `/etc/passwd` của máy chủ.
 
 ## 5. Bảo mật — đã làm / còn thiếu
 
