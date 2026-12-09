@@ -6,7 +6,13 @@ import '../widgets/ui.dart';
 import 'speak_picker.dart';
 
 /// Màn cài đặt luật tự động (biểu tượng tia sét) cho một thiết bị: chọn gang, rồi đặt
-/// tự tắt sau khi bật, tự bật lại sau khi tắt, và đồng kích hoạt theo gang của thiết bị khác.
+/// tự tắt sau khi bật, tự bật lại sau khi tắt, và đồng kích hoạt theo gang của thiết bị khác
+/// hoặc theo cảm biến hiện diện (có người → bật đèn / quạt hút mùi…).
+
+/// Nguồn "cảm biến hiện diện" của luật đồng kích hoạt (máy chủ coi có người = ON, không còn người = OFF).
+const _occupancy = 'occupancy';
+
+String _sourceStateLabel(String? key, String? state) => key == _occupancy ? (state == 'ON' ? 'có người' : 'không còn người') : (state == 'ON' ? 'bật' : 'tắt');
 Future<void> showDeviceRulesSheet(BuildContext context, AppModel m, Device d) {
   return showCenterSheet<void>(
     context: context,
@@ -87,6 +93,7 @@ class _RulesSheetState extends State<_RulesSheet> {
 
   String _deviceName(String id) => m.devices.where((x) => x.id == id).map((x) => x.name).firstOrNull ?? 'Thiết bị đã xoá';
   String _gangName(String id, String key) {
+    if (key == _occupancy) return 'Cảm biến hiện diện';
     final x = m.devices.where((x) => x.id == id).firstOrNull;
     return x == null ? key : x.labelFor(key);
   }
@@ -134,26 +141,30 @@ class _RulesSheetState extends State<_RulesSheet> {
                 colors: Vivid.link,
                 title: 'Đồng kích hoạt',
                 info:
-                    'Khi một gang khác bật hoặc tắt thì gang "${d.labelFor(_key)}" cũng bật hoặc tắt theo. Chỉ một bước: gang bị luật điều khiển không kích hoạt tiếp luật khác (tránh vòng lặp).',
+                    'Khi một gang khác bật hoặc tắt, hoặc cảm biến hiện diện phát hiện có người / không còn người, thì gang "${d.labelFor(_key)}" bật hoặc tắt theo. Ví dụ: có người vào bếp → bật quạt hút mùi. Chỉ một bước: gang bị luật điều khiển không kích hoạt tiếp luật khác (tránh vòng lặp).',
                 trailing: IconButton.filledTonal(onPressed: _busy ? null : _addLink, icon: const Icon(Icons.add_rounded), tooltip: 'Thêm'),
               ),
               for (final r in _links)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: IconBadge(
-                    r.sourceState == 'ON' ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
+                    r.sourceKey == _occupancy
+                        ? (r.sourceState == 'ON' ? Icons.directions_walk_rounded : Icons.person_off_rounded)
+                        : (r.sourceState == 'ON' ? Icons.toggle_on_rounded : Icons.toggle_off_rounded),
                     colors: Vivid.link,
                     size: 36,
                     muted: !r.enabled,
                   ),
                   title: Text(
-                    '${_deviceName(r.sourceDeviceId ?? '')} · ${_gangName(r.sourceDeviceId ?? '', r.sourceKey ?? '')}',
+                    r.sourceKey == _occupancy
+                        ? _deviceName(r.sourceDeviceId ?? '')
+                        : '${_deviceName(r.sourceDeviceId ?? '')} · ${_gangName(r.sourceDeviceId ?? '', r.sourceKey ?? '')}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Row(
                     children: [
-                      Pill(Icons.power_settings_new_rounded, r.sourceState == 'ON' ? 'bật' : 'tắt'),
+                      Pill(r.sourceKey == _occupancy ? Icons.sensors_rounded : Icons.power_settings_new_rounded, _sourceStateLabel(r.sourceKey, r.sourceState)),
                       const Padding(padding: EdgeInsets.symmetric(horizontal: 4), child: Icon(Icons.arrow_forward_rounded, size: 16)),
                       Pill(Icons.power_settings_new_rounded, r.targetState == 'ON' ? 'bật' : 'tắt', color: Vivid.link.first),
                     ],
@@ -276,7 +287,10 @@ class _LinkDialog extends StatefulWidget {
 }
 
 class _LinkDialogState extends State<_LinkDialog> {
+  /// Nguồn: cảm biến hiện diện (đứng đầu, hay dùng nhất: có người → bật đèn / quạt) rồi các gang công tắc khác.
   late final List<(Device, String)> _sources = [
+    for (final x in widget.model.devices)
+      if (x.hasPresence) (x, _occupancy),
     for (final x in widget.model.devices)
       for (final k in x.switchKeys)
         if (!(x.id == widget.target.id && k == widget.targetKey)) (x, k),
@@ -290,11 +304,13 @@ class _LinkDialogState extends State<_LinkDialog> {
     if (_sources.isEmpty) {
       return AlertDialog(
         title: const Text('Đồng kích hoạt'),
-        content: const Text('Căn hộ chưa có gang nào khác để liên kết.'),
+        content: const Text('Căn hộ chưa có gang nào khác hay cảm biến hiện diện để liên kết.'),
         actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Đóng'))],
       );
     }
     final seg = const [ButtonSegment(value: 'ON', label: Text('bật')), ButtonSegment(value: 'OFF', label: Text('tắt'))];
+    final sensor = _sources[_src].$2 == _occupancy;
+    final whenSeg = sensor ? const [ButtonSegment(value: 'ON', label: Text('có người')), ButtonSegment(value: 'OFF', label: Text('không còn người'))] : seg;
     return AlertDialog(
       title: const Text('Đồng kích hoạt'),
       content: SingleChildScrollView(
@@ -302,7 +318,7 @@ class _LinkDialogState extends State<_LinkDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Khi gang này'),
+            const Text('Khi'),
             const SizedBox(height: 6),
             DropdownButton<int>(
               isExpanded: true,
@@ -311,13 +327,26 @@ class _LinkDialogState extends State<_LinkDialog> {
                 for (var i = 0; i < _sources.length; i++)
                   DropdownMenuItem(
                     value: i,
-                    child: Text('${_sources[i].$1.name} · ${_sources[i].$1.labelFor(_sources[i].$2)}', overflow: TextOverflow.ellipsis),
+                    child: Row(
+                      children: [
+                        Icon(_sources[i].$2 == _occupancy ? Icons.sensors_rounded : Icons.toggle_on_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _sources[i].$2 == _occupancy
+                                ? '${_sources[i].$1.name} · cảm biến hiện diện'
+                                : '${_sources[i].$1.name} · ${_sources[i].$1.labelFor(_sources[i].$2)}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
               ],
               onChanged: (v) => setState(() => _src = v ?? 0),
             ),
             const SizedBox(height: 8),
-            SegmentedButton<String>(segments: seg, selected: {_when}, onSelectionChanged: (s) => setState(() => _when = s.first)),
+            SegmentedButton<String>(segments: whenSeg, selected: {_when}, onSelectionChanged: (s) => setState(() => _when = s.first)),
             const SizedBox(height: 14),
             Text('thì "${widget.target.labelFor(widget.targetKey)}"'),
             const SizedBox(height: 6),

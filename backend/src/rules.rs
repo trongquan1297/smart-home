@@ -1,6 +1,8 @@
 //! Luật tự động theo gang của từng thiết bị: tự tắt sau khi bật, tự bật lại sau khi tắt, đồng kích hoạt theo thiết bị khác.
 //! Chạy trong backend (cần backend + gateway online): mỗi bản tin trạng thái từ gateway được so với trạng thái cũ,
 //! chuyển ON/OFF của một gang sẽ hẹn giờ (bảng `pending_actions`, sống sót qua khởi động lại) hoặc kích hoạt luật `link`.
+//! Nguồn của luật `link` có thể là cảm biến hiện diện: `source_key = "occupancy"`, `ON` = phát hiện có người,
+//! `OFF` = không còn người (vd có người → bật đèn / quạt hút mùi).
 use std::time::{Duration, Instant};
 
 use axum::{extract::{Path, State}, http::StatusCode, Json};
@@ -67,6 +69,14 @@ fn key_ok(k: &str) -> bool {
     }
 }
 
+/// Nguồn "cảm biến hiện diện" của luật `link`: thuộc tính `occupancy` (true/false) được coi như ON/OFF.
+const OCCUPANCY: &str = "occupancy";
+
+/// Nguồn của luật `link`: một gang công tắc hoặc cảm biến hiện diện.
+fn source_key_ok(k: &str) -> bool {
+    key_ok(k) || k == OCCUPANCY
+}
+
 fn onoff(s: &str) -> bool {
     matches!(s, "ON" | "OFF")
 }
@@ -119,14 +129,14 @@ pub async fn create(State(st): State<AppState>, AuthUser(uid): AuthUser, Path(hi
         }
         "link" => {
             let sd = b.source_device_id.ok_or_else(|| bad("source_device_id required"))?;
-            let sk = b.source_key.as_deref().filter(|k| key_ok(k)).ok_or_else(|| bad("invalid source_key"))?;
+            let sk = b.source_key.as_deref().filter(|k| source_key_ok(k)).ok_or_else(|| bad("invalid source_key"))?;
             let ss = b.source_state.as_deref().filter(|s| onoff(s)).ok_or_else(|| bad("source_state must be ON|OFF"))?;
             let ts = b.target_state.as_deref().filter(|s| onoff(s)).ok_or_else(|| bad("target_state must be ON|OFF"))?;
             if sd == dev && sk == key {
                 return Err(bad("a switch cannot trigger itself"));
             }
             if !has_key(&st, hid, sd, sk).await? {
-                return Err(bad("source device has no such switch"));
+                return Err(bad(if sk == OCCUPANCY { "source device is not an occupancy sensor" } else { "source device has no such switch" }));
             }
             sqlx::query_as(&format!("INSERT INTO device_rules (home_id, device_id, key, kind, source_device_id, source_key, source_state, target_state) VALUES ($1,$2,$3,'link',$4,$5,$6,$7) RETURNING {COLS}"))
                 .bind(hid)
@@ -200,19 +210,26 @@ pub async fn delete(State(st): State<AppState>, AuthUser(uid): AuthUser, Path(id
 
 // ───────────────────────── bộ chạy ─────────────────────────
 
-/// Các gang vừa đổi ON↔OFF (bỏ qua lần báo đầu tiên chưa có trạng thái cũ và các giá trị khác ON/OFF).
+/// Các gang vừa đổi ON↔OFF (bỏ qua lần báo đầu tiên chưa có trạng thái cũ và các giá trị khác ON/OFF), cùng cảm biến
+/// hiện diện vừa đổi `occupancy` (true → "ON", false → "OFF"; dùng làm nguồn của luật `link`).
 pub fn transitions(old: &Value, new: &Value) -> Vec<(String, &'static str)> {
     let (Some(o), Some(n)) = (old.as_object(), new.as_object()) else { return vec![] };
+    let onoff_of = |k: &str, v: &Value| -> Option<&'static str> {
+        if k == OCCUPANCY {
+            return v.as_bool().map(|b| if b { "ON" } else { "OFF" });
+        }
+        match v.as_str()? {
+            "ON" => Some("ON"),
+            "OFF" => Some("OFF"),
+            _ => None,
+        }
+    };
     n.iter()
-        .filter(|(k, _)| key_ok(k))
+        .filter(|(k, _)| source_key_ok(k))
         .filter_map(|(k, v)| {
-            let nv = match v.as_str()? {
-                "ON" => "ON",
-                "OFF" => "OFF",
-                _ => return None,
-            };
-            let ov = o.get(k)?.as_str()?;
-            (ov != nv && matches!(ov, "ON" | "OFF")).then(|| (k.clone(), nv))
+            let nv = onoff_of(k, v)?;
+            let ov = onoff_of(k, o.get(k)?)?;
+            (ov != nv).then(|| (k.clone(), nv))
         })
         .collect()
 }
@@ -269,6 +286,13 @@ async fn handle(st: &AppState, home: Uuid, device: Uuid, key: &str, state: &'sta
         if send(st, home, target, &tkey, &tstate).await == Sent::Yes && !speakers.is_empty() {
             let text = match custom.filter(|t| !t.trim().is_empty()) {
                 Some(t) => t,
+                None if key == OCCUPANCY => format!(
+                    "{} đã {} vì {} {}",
+                    gang_name(st, target, &tkey).await,
+                    if tstate == "ON" { "bật" } else { "tắt" },
+                    gang_name(st, device, key).await,
+                    if state == "ON" { "phát hiện có người" } else { "không còn thấy người" }
+                ),
                 None => format!("{} đã {} theo {}", gang_name(st, target, &tkey).await, if tstate == "ON" { "bật" } else { "tắt" }, gang_name(st, device, key).await),
             };
             let _ = crate::speak::say(st, home, &speakers, &text).await;
@@ -367,5 +391,18 @@ mod tests {
         assert!(transitions(&json!({"state":"ON"}), &json!({"state":"ON"})).is_empty());
         assert_eq!(transitions(&json!({"state":"ON"}), &json!({"state":"OFF"})), vec![("state".to_string(), "OFF")]);
         assert!(transitions(&json!({"state":"OPEN"}), &json!({"state":"CLOSE"})).is_empty(), "rèm không thuộc luật ON/OFF");
+    }
+
+    #[test]
+    fn occupancy_sensor_is_a_link_source() {
+        assert!(source_key_ok("occupancy") && source_key_ok("state_1"));
+        assert!(!key_ok("occupancy"), "cảm biến không phải gang đích của luật");
+        assert!(!source_key_ok("contact") && !source_key_ok("battery"));
+        let on = transitions(&json!({"occupancy": false, "battery": 90}), &json!({"occupancy": true, "battery": 89}));
+        assert_eq!(on, vec![("occupancy".to_string(), "ON")]);
+        assert_eq!(transitions(&json!({"occupancy": true}), &json!({"occupancy": false})), vec![("occupancy".to_string(), "OFF")]);
+        // báo lặp cùng giá trị, hoặc lần báo đầu tiên (chưa có trạng thái cũ): không phải sự kiện
+        assert!(transitions(&json!({"occupancy": true}), &json!({"occupancy": true})).is_empty());
+        assert!(transitions(&json!({}), &json!({"occupancy": true})).is_empty());
     }
 }
