@@ -129,6 +129,33 @@ void main() {
     expect(api.token, 'access-1');
   });
 
+  test('Siri / nền đã làm mới phiên: dùng cặp token đang lưu, KHÔNG trình refresh token cũ', () async {
+    String jwt(int secs) {
+      final p = base64Url.encode(utf8.encode(jsonEncode({'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + secs})));
+      return 'h.$p.s';
+    }
+
+    // Nơi khác (Siri) đã xoay vòng: máy chủ chỉ còn nhận rt-2, access mới còn hạn và đã lưu.
+    final fresh = jwt(600);
+    s.validAccess = fresh;
+    s.validRefresh = 'rt-2';
+    api.readStoredTokens = () async => (fresh, 'rt-2');
+    expect((await api.me())['ok'], true);
+    expect(s.refreshCalls, 0, reason: 'access đang lưu còn hạn: không cần gọi máy chủ');
+    expect(api.refreshToken, 'rt-2');
+    expect(expired, 0);
+  });
+
+  test('Siri đã xoay refresh token, access đang lưu cũng hết hạn: làm mới bằng refresh token MỚI', () async {
+    s.validAccess = 'something-else';
+    s.validRefresh = 'rt-2';
+    api.readStoredTokens = () async => ('expired-access', 'rt-2');
+    expect((await api.me())['ok'], true);
+    expect(s.refreshCalls, 1);
+    expect(expired, 0, reason: 'trình rt-1 cũ sẽ bị coi là dùng lại và mất phiên');
+    expect(api.refreshToken, 'rt-2');
+  });
+
   test('đăng nhập sai: thông báo tiếng Việt, không thử refresh', () async {
     await expectLater(api.login('a@b.c', 'x'), throwsA(isA<ApiException>().having((e) => e.message, 'message', contains('không đúng'))));
     expect(s.refreshCalls, 0);

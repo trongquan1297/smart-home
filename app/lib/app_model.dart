@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'secure_storage.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
@@ -17,7 +17,7 @@ enum PairStatus { joined, added, failed, left }
 
 class AppModel extends ChangeNotifier {
   final api = Api();
-  final _storage = const FlutterSecureStorage();
+  final _storage = secureStorage;
 
   bool booting = true;
   bool get loggedIn => api.token != null;
@@ -89,11 +89,18 @@ class AppModel extends ChangeNotifier {
       await _storage.write(key: 'token', value: access);
       await _storage.write(key: 'refresh_token', value: refresh);
     };
+    api.readStoredTokens = () async => (await _storage.read(key: 'token'), await _storage.read(key: 'refresh_token'));
     // Refresh token bị máy chủ từ chối (hết hạn / thu hồi / nghi bị đánh cắp) → về màn hình đăng nhập.
     api.onSessionExpired = () => logout(remote: false);
   }
 
   Future<void> boot() async {
+    // Token cũ lưu ở mức "khi đang mở khoá" → chuyển sang "sau lần mở khoá đầu tiên" để Siri dùng được khi khoá màn hình.
+    try {
+      await migrateKeychainAccessibility();
+    } catch (_) {}
+    // Siri / Phím tắt trên iOS (ios/Runner/MSmartAPI.swift) gọi API ở địa chỉ này, cùng phiên đăng nhập của app.
+    unawaited(_storage.write(key: 'api_url', value: apiUrl).catchError((_) {}));
     try {
       api.token = await _storage.read(key: 'token');
       api.refreshToken = await _storage.read(key: 'refresh_token');

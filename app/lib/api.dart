@@ -27,6 +27,11 @@ class Api {
   /// Gọi khi máy chủ từ chối refresh token (hết hạn, bị thu hồi, hoặc phát hiện dùng lại) → phải đăng nhập lại.
   void Function()? onSessionExpired;
 
+  /// Đọc cặp token đang lưu (access, refresh). Nơi khác cùng phiên có thể đã làm mới và ghi token mới vào bộ nhớ an toàn:
+  /// Siri / Phím tắt trên iOS (ios/Runner/MSmartAPI.swift) hoặc callback geofence chạy nền. Đọc lại ngay trước khi làm mới
+  /// để không trình refresh token cũ (máy chủ coi là dùng lại và thu hồi cả phiên).
+  Future<(String?, String?)> Function()? readStoredTokens;
+
   final _client = http.Client();
   Future<bool>? _refreshing;
 
@@ -103,6 +108,15 @@ class Api {
   Future<bool> refresh() => _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
 
   Future<bool> _doRefresh() async {
+    final stored = await readStoredTokens?.call();
+    if (stored != null && stored.$2 != null && stored.$2 != refreshToken) {
+      // Phiên đã được làm mới ở nơi khác: dùng cặp token mới; access token mới còn hạn thì không cần gọi máy chủ.
+      final rejected = token;
+      token = stored.$1;
+      refreshToken = stored.$2;
+      final t = token;
+      if (t != null && t != rejected && _secondsLeft(t) > 60) return true;
+    }
     final rt = refreshToken;
     if (rt == null) return false;
     try {

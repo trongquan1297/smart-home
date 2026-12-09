@@ -1,13 +1,14 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
 import 'package:geolocator/geolocator.dart';
 import 'package:native_geofence/native_geofence.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'api.dart';
 import 'models.dart';
+import 'secure_storage.dart';
 
 const _prefix = 'home-';
 
@@ -16,14 +17,15 @@ const _prefix = 'home-';
 @pragma('vm:entry-point')
 Future<void> homeGeofenceTriggered(GeofenceCallbackParams params) async {
   final inside = params.event != GeofenceEvent.exit;
-  const storage = FlutterSecureStorage();
+  const storage = secureStorage;
   final api = Api()
     ..token = await storage.read(key: 'token')
     ..refreshToken = await storage.read(key: 'refresh_token')
     ..onTokens = (a, r) async {
       await storage.write(key: 'token', value: a);
       await storage.write(key: 'refresh_token', value: r);
-    };
+    }
+    ..readStoredTokens = () async => (await storage.read(key: 'token'), await storage.read(key: 'refresh_token'));
   if (api.refreshToken == null) return; // đã đăng xuất
   for (final g in params.geofences) {
     if (!g.id.startsWith(_prefix)) continue;
