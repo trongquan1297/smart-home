@@ -53,6 +53,8 @@ Thứ tự vai trò: guest < **renter** < member < admin < owner. `home_members`
 
 `kind_of` (backend/src/gateway_ws.rs) phân loại thiết bị theo cấu trúc exposes của Zigbee2MQTT: `light`, `switch`, `cover`, `sensor`, `other`; không có logic riêng theo hãng, nên thêm hãng mới không cần sửa backend. Whitelist lệnh gồm `state*` (ON/OFF/TOGGLE/OPEN/CLOSE/STOP), `brightness*`, `color_temp*`, `position` (0–100). App đọc thêm đơn vị của từng thuộc tính từ exposes (vd `voltage` đơn vị mV là điện áp pin nên bị bỏ qua, chỉ hiện khi đơn vị là V).
 
+Lệnh trực tiếp (`POST /v1/devices/:id/command`) còn nhận thêm thuộc tính ghi được theo exposes của chính thiết bị (`routes::validate_command_for`: `access` có bit 2; numeric trong `value_min..value_max`, enum trong `values`, binary bằng `value_on/off/toggle`, composite như `color` chỉ gồm thành phần số đã khai báo). Lệnh quản trị Zigbee2MQTT (`read`, `write`…) không bao giờ có trong exposes nên vẫn bị chặn. Khách thuê vẫn chỉ được `state*`. App dựng màn Điều khiển từ cùng các expose đó (`Device.controls`).
+
 Lỗi thật tìm ra khi thử nhiều thiết bị: gateway dùng giới hạn gói MQTT mặc định của rumqttc (10 KB) trong khi bản tin retained `bridge/devices` lớn dần theo số thiết bị (mỗi thiết bị mang cả cây exposes; 10 mẫu đã ~17 KB). Vượt ngưỡng thì gateway bị ngắt và kết nối lại vô hạn, không bao giờ đồng bộ. Đã nâng giới hạn lên 4 MiB (`MQTT_MAX_PACKET`). Gateway còn đọc `MQTT_CLIENT_ID` (mặc định `smart-gateway`) vì hai gateway dùng chung broker với cùng client id sẽ đá nhau.
 
 ## 4b. Ngữ cảnh và tự kích hoạt

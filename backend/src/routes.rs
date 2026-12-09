@@ -902,8 +902,23 @@ struct CommandReq {
 
 /// Chỉ cho phép một tập thuộc tính điều khiển an toàn; không cho client gửi payload tuỳ ý xuống Zigbee2MQTT.
 pub(crate) fn validate_command(p: &Value) -> ApiResult<()> {
+    validate_command_for(p, None)
+}
+
+/// Như `validate_command`, cộng thêm các thuộc tính mà chính thiết bị khai báo là ghi được trong `exposes` của Zigbee2MQTT
+/// (vd đèn RGB: `color` {x,y}, `effect`, `color_power_on_behavior`, `do_not_disturb`). Giá trị phải đúng kiểu và phạm vi
+/// của expose, nên vẫn không gửi được payload tuỳ ý (các lệnh quản trị như `read` / `write` không bao giờ có trong exposes).
+pub(crate) fn validate_command_for(p: &Value, exposes: Option<&Value>) -> ApiResult<()> {
     let obj = p.as_object().filter(|o| !o.is_empty() && o.len() <= 8).ok_or_else(|| ApiError::BadRequest("payload must be a non-empty object (<=8 keys)".into()))?;
     for (k, v) in obj {
+        if let Some(node) = exposes.and_then(|e| writable_expose(e, k)) {
+            if !["state", "brightness", "color_temp", "position"].iter().any(|s| k.starts_with(s)) {
+                if !value_fits_expose(&node, v) {
+                    return Err(ApiError::BadRequest(format!("invalid value for {k}")));
+                }
+                continue;
+            }
+        }
         // key = <prop> hoặc <prop>_<endpoint> (vd state, state_1, brightness_2, color_temp)
         let (prop, rest) = ["state", "brightness", "color_temp", "position"]
             .iter()
@@ -926,8 +941,54 @@ pub(crate) fn validate_command(p: &Value) -> ApiResult<()> {
     Ok(())
 }
 
+/// Nút expose có `property == key` và quyền ghi (bit 2 của `access`), tìm trong cả `features` lồng nhau.
+fn writable_expose(exposes: &Value, key: &str) -> Option<Value> {
+    match exposes {
+        Value::Array(a) => a.iter().find_map(|n| writable_expose(n, key)),
+        Value::Object(o) => {
+            let writable = o.get("access").and_then(Value::as_u64).is_some_and(|a| a & 2 != 0);
+            if writable && o.get("property").and_then(Value::as_str) == Some(key) {
+                return Some(exposes.clone());
+            }
+            o.get("features").and_then(|f| writable_expose(f, key))
+        }
+        _ => None,
+    }
+}
+
+/// Giá trị có đúng kiểu / phạm vi của expose không.
+fn value_fits_expose(node: &Value, v: &Value) -> bool {
+    let num_ok = |n: &Value, v: &Value| -> bool {
+        let Some(x) = v.as_f64().filter(|x| x.is_finite()) else { return false };
+        let min = n.get("value_min").and_then(Value::as_f64).unwrap_or(-1e6);
+        let max = n.get("value_max").and_then(Value::as_f64).unwrap_or(1e6);
+        (min..=max).contains(&x)
+    };
+    match node.get("type").and_then(Value::as_str) {
+        Some("numeric") => num_ok(node, v),
+        Some("binary") => ["value_on", "value_off", "value_toggle"].iter().any(|k| node.get(*k).is_some_and(|x| x == v)),
+        Some("enum") => {
+            v.is_string() && node.get("values").and_then(Value::as_array).is_some_and(|vals| vals.contains(v))
+        }
+        Some("text") => v.as_str().is_some_and(|s| s.chars().count() <= 64),
+        // vd màu {x, y}: chỉ nhận các thành phần con dạng số đã khai báo.
+        Some("composite") => {
+            let (Some(o), Some(feats)) = (v.as_object(), node.get("features").and_then(Value::as_array)) else { return false };
+            !o.is_empty()
+                && o.iter().all(|(sk, sv)| {
+                    feats.iter().any(|f| {
+                        f.get("property").and_then(Value::as_str) == Some(sk.as_str())
+                            && f.get("type").and_then(Value::as_str) == Some("numeric")
+                            && num_ok(f, sv)
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
 async fn command(State(st): State<AppState>, AuthUser(uid): AuthUser, Path(did): Path<Uuid>, Json(b): Json<CommandReq>) -> ApiResult<(StatusCode, Json<Value>)> {
-    let (hid, gw, fname, kind): (Uuid, Uuid, String, String) = sqlx::query_as("SELECT home_id, gateway_id, friendly_name, kind FROM devices WHERE id=$1")
+    let (hid, gw, fname, kind, exposes): (Uuid, Uuid, String, String, Value) = sqlx::query_as("SELECT home_id, gateway_id, friendly_name, kind, exposes FROM devices WHERE id=$1")
         .bind(did)
         .fetch_optional(&st.db)
         .await?
@@ -941,7 +1002,7 @@ async fn command(State(st): State<AppState>, AuthUser(uid): AuthUser, Path(did):
     }
     let role = access::require(&st.db, uid, hid, Role::Renter).await?;
     if kind != "purifier" {
-        validate_command(&b.payload)?;
+        validate_command_for(&b.payload, Some(&exposes))?;
     }
     // Khách thuê chỉ được bật/tắt (state*), không chỉnh độ sáng, màu hay vị trí rèm.
     if role == Role::Renter && b.payload.as_object().is_some_and(|o| o.keys().any(|k| !k.starts_with("state"))) {
@@ -1115,5 +1176,50 @@ mod command_tests {
         ] {
             assert!(validate_command(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// Bóng đèn Tuya TS0505B (RGBCW): exposes thật lấy từ Zigbee2MQTT.
+    fn rgbcw() -> serde_json::Value {
+        json!([
+            {"type": "light", "features": [
+                {"type": "binary", "property": "state", "access": 7, "value_on": "ON", "value_off": "OFF", "value_toggle": "TOGGLE"},
+                {"type": "numeric", "property": "brightness", "access": 7, "value_min": 0, "value_max": 254},
+                {"type": "numeric", "property": "color_temp", "access": 7, "value_min": 153, "value_max": 500},
+                {"type": "composite", "property": "color", "access": 7, "features": [
+                    {"type": "numeric", "property": "x", "access": 7}, {"type": "numeric", "property": "y", "access": 7}]}]},
+            {"type": "enum", "property": "effect", "access": 2, "values": ["blink", "breathe", "colorloop", "stop_colorloop"]},
+            {"type": "binary", "property": "do_not_disturb", "access": 3, "value_on": true, "value_off": false},
+            {"type": "enum", "property": "color_power_on_behavior", "access": 3, "values": ["initial", "previous", "customized"]},
+            {"type": "numeric", "property": "linkquality", "access": 1, "value_min": 0, "value_max": 255}
+        ])
+    }
+
+    #[test]
+    fn writable_exposes_of_the_device_are_accepted() {
+        use super::validate_command_for;
+        let e = rgbcw();
+        for ok in [
+            json!({"color": {"x": 0.3, "y": 0.6}}),
+            json!({"effect": "colorloop"}),
+            json!({"do_not_disturb": true}),
+            json!({"color_power_on_behavior": "previous"}),
+            json!({"state": "ON", "brightness": 120, "color_temp": 300}),
+        ] {
+            assert!(validate_command_for(&ok, Some(&e)).is_ok(), "{ok}");
+        }
+        for bad in [
+            json!({"color": {"x": "0.3"}}),            // không phải số
+            json!({"color": {"hex": "#ff0000"}}),      // thành phần không khai báo
+            json!({"color": {}}),
+            json!({"effect": "explode"}),              // ngoài danh sách
+            json!({"do_not_disturb": "yes"}),
+            json!({"linkquality": 10}),                // chỉ đọc
+            json!({"read": {"attributes": ["x"]}}),    // lệnh quản trị Z2M: không có trong exposes
+            json!({"color_temp": 2000}),               // ngoài phạm vi cũ vẫn bị chặn
+        ] {
+            assert!(validate_command_for(&bad, Some(&e)).is_err(), "{bad}");
+        }
+        // Không có exposes (ngữ cảnh, Google Home): giữ đúng danh sách cũ.
+        assert!(validate_command(&json!({"effect": "blink"})).is_err());
     }
 }

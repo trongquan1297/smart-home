@@ -9,6 +9,7 @@ import '../models.dart';
 import 'purifier_screen.dart';
 import 'device_edit_dialog.dart';
 import '../widgets/ui.dart';
+import 'device_controls_sheet.dart';
 import 'device_rules_sheet.dart';
 import 'gateways_screen.dart';
 import 'matter_screen.dart';
@@ -931,6 +932,14 @@ class _DeviceCard extends StatelessWidget {
                         ],
                       ),
                     ),
+                    // Độ sáng, nhiệt độ màu, màu, hiệu ứng… (theo exposes). Khách thuê chỉ được bật/tắt nên không hiện.
+                    if (canControl && d.controls.isNotEmpty && !(m.home?.isRenter ?? false))
+                      IconButton(
+                        icon: const Icon(Icons.tune_rounded, size: 20),
+                        tooltip: 'Điều khiển',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => showDeviceControlsSheet(context, m, d),
+                      ),
                     if (isAdmin && d.switchKeys.isNotEmpty)
                       IconButton(
                         icon: Badge(isLabelVisible: m.rules.any((r) => r.deviceId == d.id), smallSize: 8, child: const Icon(Icons.bolt_rounded, size: 20)),

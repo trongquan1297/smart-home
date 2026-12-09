@@ -228,6 +228,10 @@ class Device {
   final bool hasPresence; // cảm biến hiện diện (expose `occupancy`)
   final bool hasDoor; // cảm biến cửa (expose `contact`)
   final Map<String, String> units; // đơn vị theo thuộc tính, lấy từ exposes (vd temperature → °C)
+
+  /// Thuộc tính ghi được ngoài gang bật/tắt và vị trí rèm, theo `exposes` (đèn: độ sáng, nhiệt độ màu, màu, hiệu ứng,
+  /// cài đặt khi có điện lại…). Mỗi phần tử là nguyên nút expose của Zigbee2MQTT; màn điều khiển dựng theo kiểu của nó.
+  final List<Map<String, dynamic>> controls;
   Map<String, Channel> channels;
 
   Device({
@@ -247,6 +251,7 @@ class Device {
     this.hasPresence = false,
     this.hasDoor = false,
     this.units = const {},
+    this.controls = const [],
     this.channels = const {},
   });
 
@@ -267,6 +272,7 @@ class Device {
     hasPresence: _hasProperty(j['exposes'], 'occupancy'),
     hasDoor: _hasProperty(j['exposes'], 'contact'),
     units: _units(j['exposes']),
+    controls: _controls(j['exposes']),
     channels: {
       for (final e in Map<String, dynamic>.from(j['channels'] ?? {}).entries)
         e.key: Channel(name: (e.value['name'] ?? '') as String, type: ChannelType.parse(e.value['type'])),
@@ -342,6 +348,28 @@ class Device {
   }
 
   /// Duyệt cây `exposes` của Zigbee2MQTT, lấy các thuộc tính binary ON/OFF tên `state*`.
+  /// Nút expose ghi được (bit 2 của `access`), trừ `state*` (gang) và `position` (rèm, đã có điều khiển riêng).
+  /// Nút `composite` (vd màu {x, y}) lấy nguyên khối, không đi vào các thành phần con.
+  static List<Map<String, dynamic>> _controls(dynamic exposes) {
+    final out = <Map<String, dynamic>>[];
+    void walk(dynamic n) {
+      if (n is List) {
+        n.forEach(walk);
+      } else if (n is Map) {
+        final p = n['property'];
+        final access = (n['access'] as num?)?.toInt() ?? 0;
+        if (p is String && (access & 2) != 0) {
+          if (!p.startsWith('state') && p != 'position' && p != 'reset_filter') out.add(Map<String, dynamic>.from(n));
+          return;
+        }
+        walk(n['features']);
+      }
+    }
+
+    walk(exposes);
+    return out;
+  }
+
   static List<String> _stateKeys(dynamic exposes) {
     final keys = <String>[];
     void walk(dynamic n) {

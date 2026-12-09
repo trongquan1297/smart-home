@@ -116,11 +116,12 @@ Hệ thống đi qua **Zigbee2MQTT**, nên mọi thiết bị **Zigbee** mà Zig
 | Công tắc, ổ cắm | expose `switch` (`state`, `state_1`, `state_l1`, `state_left`/`state_right`…) | từng gang bật/tắt; nhãn "Gang trái/phải", "Gang N", "Ổ cắm" |
 | Ổ cắm đo điện | switch + `power`, `current`, `voltage` (V), `energy` | thêm ô Công suất, Dòng điện, Điện áp, Điện năng |
 | Rèm / cửa cuốn | expose `cover` (`state` OPEN/CLOSE/STOP, `position` 0–100) | nút Mở · Dừng · Đóng, thanh trượt vị trí |
+| Đèn (độ sáng, nhiệt độ màu, màu RGB, hiệu ứng) | expose `light` (`brightness`, `color_temp`, `color` {x,y}) và các expose ghi được khác (`effect`, `power_on_behavior`, `do_not_disturb`…) | nút ⚙ **Điều khiển** trên thẻ (thành viên trở lên): thanh độ sáng, nhiệt độ màu (Kelvin, kèm các mức có sẵn), bảng màu + thanh sắc độ, nút hiệu ứng, lựa chọn cài đặt. Dựng tự động từ exposes, không viết riêng theo hãng (đã thử với Tuya TS0505B "18W E27 RGBCW") |
 | Cảm biến | `temperature`, `humidity`, `pressure`, `illuminance`, `contact`, `occupancy`, `water_leak`, `smoke`, `vibration`, `battery` | ô số liệu; rò nước/khói/cửa mở được tô nổi bật |
 
 Đã thử trong **simulator** với các mẫu (thuộc tính lấy theo trang thiết bị trên zigbee2mqtt.io): Aqara `WSDCGQ11LM`, `RTCGQ11LM`, `SJCGQ11LM`, `MCCGQ11LM`, `QBKG03LM`, `ZNCZ12LM`; Tuya `TS0012`, `TS0201`, `TS011F_plug_1`, `TS130F`. **Chưa thử với thiết bị Aqara/Tuya thật.**
 
-Chưa hỗ trợ: **Tuya Wi‑Fi** (không phải Zigbee, cần Tuya Cloud/LocalTuya, ngoài phạm vi), thanh trượt độ sáng/màu cho đèn, điều hòa/van sưởi (`climate`), khoá, quạt, nút bấm (`action`). Thiết bị loại này vẫn ghép và hiện tên, nhưng app chưa có điều khiển riêng. Việc ánh xạ sang Matter (Google/Apple Home) cho rèm và cảm biến phụ thuộc plugin `matterbridge-zigbee2mqtt`, chưa kiểm chứng. Lưu ý riêng từ trang thiết bị: Tuya `TS0201` có firmware OTA mới được báo là làm hỏng thiết bị, không nên cập nhật.
+Chưa hỗ trợ: **Tuya Wi‑Fi** (không phải Zigbee, cần Tuya Cloud/LocalTuya, ngoài phạm vi), điều hòa/van sưởi (`climate`), khoá, quạt, nút bấm (`action`). Thiết bị loại này vẫn ghép và hiện tên, nhưng app chưa có điều khiển riêng. Việc ánh xạ sang Matter (Google/Apple Home) cho rèm và cảm biến phụ thuộc plugin `matterbridge-zigbee2mqtt`, chưa kiểm chứng. Lưu ý riêng từ trang thiết bị: Tuya `TS0201` có firmware OTA mới được báo là làm hỏng thiết bị, không nên cập nhật.
 
 ## Ngữ cảnh và tự kích hoạt
 
@@ -344,7 +345,7 @@ Flutter app ── backend (cloud) ◀── gateway agent ┘   (lấy mã QR, 
 | `GET /v1/homes/:id/matter`, `POST …/matter/pairing` `{"open":bool}`, `DELETE …/matter/fabrics/:index` | Matter: trạng thái + mã QR (admin), mở/đóng ghép nối, ngắt một ứng dụng |
 | `POST /v1/gateways/:id/rotate`, `DELETE /v1/gateways/:id` | thu hồi token gateway (giữ thiết bị) / xoá gateway (xoá cả thiết bị của nó) |
 
-Lệnh chỉ chấp nhận thuộc tính `state*` (ON/OFF/TOGGLE), `brightness*`, `color_temp*`; mọi payload khác bị từ chối để client không thể gọi các topic quản trị của Zigbee2MQTT.
+Lệnh chỉ chấp nhận thuộc tính `state*` (ON/OFF/TOGGLE), `brightness*`, `color_temp*`, `position`, cộng các thuộc tính mà chính thiết bị khai báo **ghi được** trong exposes (giá trị phải đúng kiểu và phạm vi của expose, vd `color` {x,y}, `effect`; chỉ áp dụng cho lệnh trực tiếp, không cho ngữ cảnh / Google Home); mọi payload khác bị từ chối để client không thể gọi các topic quản trị của Zigbee2MQTT.
 
 ## Đã kiểm chứng / chưa kiểm chứng
 
