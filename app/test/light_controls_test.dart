@@ -1,8 +1,9 @@
-import 'dart:ui' show Color;
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_home/color_xy.dart';
+import 'package:flutter/material.dart';
+import 'package:smart_home/app_model.dart';
 import 'package:smart_home/models.dart';
+import 'package:smart_home/screens/device_controls_sheet.dart';
 
 /// Bóng đèn Tuya TS0505B "Zigbee 3.0 18W led light bulb E27 RGBCW": exposes thật từ Zigbee2MQTT (rút gọn mô tả).
 final _rgbcw = {
@@ -63,6 +64,26 @@ final _rgbcw = {
 };
 
 void main() {
+  testWidgets('thẻ đèn: thanh độ sáng và chấm màu; chạm chấm màu mở hộp chọn màu', (t) async {
+    final d = Device.fromJson(_rgbcw);
+    expect(LightQuickControls.supports(d), isTrue);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LightQuickControls(model: AppModel(), device: d, enabled: true),
+        ),
+      ),
+    );
+    expect(find.byType(Slider), findsOneWidget);
+    expect(find.text('6%'), findsOneWidget); // brightness 14 / 254
+    await t.tap(find.byTooltip('Chọn màu'));
+    await t.pumpAndSettle();
+    expect(find.text('Ánh sáng trắng'), findsOneWidget);
+    expect(find.text('Ấm'), findsOneWidget);
+    expect(find.text('Màu'), findsOneWidget);
+    expect(find.text('Thêm tuỳ chỉnh'), findsOneWidget);
+  });
+
   test('đèn RGBCW: bật/tắt là gang, các expose ghi được còn lại thành điều khiển', () {
     final d = Device.fromJson(_rgbcw);
     expect(d.switchKeys, ['state']);

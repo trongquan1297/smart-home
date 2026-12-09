@@ -951,6 +951,9 @@ class _DeviceCard extends StatelessWidget {
                       Switch(value: d.isOn(single), onChanged: enabled ? (_) => toggle(single) : null),
                   ],
                 ),
+                // Đèn: thanh độ sáng + chấm chọn màu ngay trên thẻ (khách thuê chỉ được bật/tắt nên không hiện).
+                if (canControl && d.switchKeys.length <= 1 && !(m.home?.isRenter ?? false) && LightQuickControls.supports(d))
+                  LightQuickControls(key: ValueKey('light-${d.id}'), model: m, device: d, enabled: enabled),
                 if (d.switchKeys.length > 1) ...[
                   const SizedBox(height: 8),
                   _tiles([

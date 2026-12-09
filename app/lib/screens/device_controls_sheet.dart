@@ -322,3 +322,192 @@ class _ControlsSheetState extends State<_ControlsSheet> {
     );
   }
 }
+
+/// Hàng điều khiển nhanh ngay trên thẻ đèn: thanh độ sáng và chấm tròn màu hiện tại (chạm để chọn màu / ánh sáng trắng).
+/// Chỉ hiện các phần đèn thật sự có trong exposes (`brightness`, `color` {x,y}, `color_temp`).
+class LightQuickControls extends StatefulWidget {
+  final AppModel model;
+  final Device device;
+  final bool enabled;
+  const LightQuickControls({super.key, required this.model, required this.device, required this.enabled});
+
+  /// Thiết bị có gì để hiện hàng điều khiển nhanh không.
+  static bool supports(Device d) => d.controls.any((c) => _isBrightness(c) || _isColor(c) || _isTemp(c));
+
+  @override
+  State<LightQuickControls> createState() => _LightQuickControlsState();
+}
+
+bool _isBrightness(Map<String, dynamic> c) => c['property'] == 'brightness' && c['type'] == 'numeric';
+bool _isColor(Map<String, dynamic> c) => c['property'] == 'color' && c['type'] == 'composite';
+bool _isTemp(Map<String, dynamic> c) => c['property'] == 'color_temp' && c['type'] == 'numeric';
+
+/// Màu hiển thị của đèn: theo màu {x,y} khi ở chế độ màu, theo nhiệt độ màu khi ở chế độ trắng.
+Color? _lightColor(Device d) {
+  final s = d.state;
+  final t = d.controls.where(_isTemp).firstOrNull;
+  if (s['color_mode'] == 'color_temp' && s['color_temp'] is num && t != null) {
+    final min = ((t['value_min'] as num?) ?? 153).toDouble();
+    final max = ((t['value_max'] as num?) ?? 500).toDouble();
+    final f = max > min ? (((s['color_temp'] as num).toDouble() - min) / (max - min)).clamp(0.0, 1.0) : .5;
+    // mired thấp = trắng lạnh, cao = vàng ấm
+    return f < .5
+        ? Color.lerp(const Color(0xFFDDEEFF), const Color(0xFFFFF4E0), f * 2)
+        : Color.lerp(const Color(0xFFFFF4E0), const Color(0xFFFFB347), (f - .5) * 2);
+  }
+  final c = s['color'];
+  if (c is Map && c['x'] is num && c['y'] is num) return xyToColor((c['x'] as num).toDouble(), (c['y'] as num).toDouble());
+  return null;
+}
+
+class _LightQuickControlsState extends State<LightQuickControls> {
+  double? _drag;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.device;
+    final cs = Theme.of(context).colorScheme;
+    final b = d.controls.where(_isBrightness).firstOrNull;
+    final hasColor = d.controls.any((c) => _isColor(c) || _isTemp(c));
+    final on = d.switchKeys.isEmpty || d.switchKeys.any(d.isOn);
+    final dot = _lightColor(d);
+    return Row(
+      children: [
+        if (b != null) ...[Icon(Icons.brightness_6_rounded, size: 18, color: cs.onSurfaceVariant), Expanded(child: _slider(d, b))] else const Spacer(),
+        if (hasColor)
+          Padding(
+            padding: const EdgeInsets.only(left: 4, right: 4),
+            child: Tooltip(
+              message: 'Chọn màu',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: widget.enabled ? () => showQuickColorPicker(context, widget.model, d) : null,
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    // Chưa biết màu: vòng màu cầu vồng gợi ý "chạm để chọn màu".
+                    color: on ? dot : null,
+                    gradient: on && dot != null
+                        ? null
+                        : const SweepGradient(colors: [Colors.red, Colors.yellow, Colors.green, Colors.cyan, Colors.blue, Colors.purple, Colors.red]),
+                    border: Border.all(color: cs.outlineVariant, width: 2),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _slider(Device d, Map<String, dynamic> b) {
+    final min = ((b['value_min'] as num?) ?? 0).toDouble();
+    final max = ((b['value_max'] as num?) ?? 254).toDouble();
+    if (max <= min) return const SizedBox.shrink();
+    final value = (_drag ?? (d.state['brightness'] as num?)?.toDouble() ?? min).clamp(min, max).toDouble();
+    return Row(
+      children: [
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(trackHeight: 4, overlayShape: const RoundSliderOverlayShape(overlayRadius: 14)),
+            child: Slider(
+              min: min,
+              max: max,
+              value: value,
+              onChanged: widget.enabled ? (v) => setState(() => _drag = v) : null,
+              onChangeEnd: widget.enabled
+                  ? (v) {
+                      // Kéo độ sáng khi đèn đang tắt thì bật luôn.
+                      widget.model.send(d, {'brightness': v.round(), if (d.switchKeys.isNotEmpty && !d.switchKeys.any(d.isOn)) d.switchKeys.first: 'ON'});
+                      Future.delayed(const Duration(seconds: 3), () {
+                        if (mounted) setState(() => _drag = null);
+                      });
+                    }
+                  : null,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 38,
+          child: Text('${(value / max * 100).round()}%', textAlign: TextAlign.end, style: Theme.of(context).textTheme.bodySmall),
+        ),
+      ],
+    );
+  }
+}
+
+/// Hộp chọn màu nhanh: ánh sáng trắng (các mức nhiệt độ màu của đèn) và bảng màu. "Thêm" mở màn Điều khiển đầy đủ.
+Future<void> showQuickColorPicker(BuildContext context, AppModel m, Device d) {
+  final temp = d.controls.where(_isTemp).firstOrNull;
+  final hasColor = d.controls.any(_isColor);
+  final presets = [
+    for (final p in (temp?['presets'] as List? ?? []).whereType<Map>())
+      if (p['value'] is num && const {'cool', 'neutral', 'warm', 'coolest', 'warmest'}.contains(p['name'])) p,
+  ];
+  void send(Map<String, dynamic> payload) {
+    m.send(d, {...payload, if (d.switchKeys.isNotEmpty && !d.switchKeys.any(d.isOn)) d.switchKeys.first: 'ON'});
+    Navigator.pop(context);
+  }
+
+  return showDialog<void>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(d.name),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (presets.isNotEmpty) ...[
+            const Text('Ánh sáng trắng'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final p in presets) ActionChip(label: Text(_valueName(p['name'])), onPressed: () => send({'color_temp': (p['value'] as num).round()})),
+              ],
+            ),
+            const SizedBox(height: 16),
+          ],
+          if (hasColor) ...[
+            const Text('Màu'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (final col in _swatches)
+                  InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () {
+                      final (x, y) = colorToXy(col);
+                      send({
+                        'color': {'x': x, 'y': y},
+                      });
+                    },
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(color: col, shape: BoxShape.circle),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.pop(c);
+            showDeviceControlsSheet(context, m, d);
+          },
+          child: const Text('Thêm tuỳ chỉnh'),
+        ),
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Đóng')),
+      ],
+    ),
+  );
+}
