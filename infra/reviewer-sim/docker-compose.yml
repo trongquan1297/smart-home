@@ -1,0 +1,77 @@
+# Thiết bị GIẢ LẬP cho tài khoản demo của Apple App Review (căn hộ "LD22808"), chạy trên máy chủ cạnh backend.
+# App cần phần cứng Zigbee trong nhà; reviewer không có nên căn hộ demo được phục vụ bởi một "bộ điều khiển" giả lập:
+#   zigbee-sim (giả lập Zigbee2MQTT, 8 thiết bị trong devices.json) ⇄ Mosquitto ⇄ gateway ⇄ backend (/gw/ws).
+# Thiết bị phản hồi lệnh như thiết bị thật (bật/tắt, rèm, trạng thái về app qua WebSocket).
+#
+# Cài lần đầu (xem README, mục "Thiết bị giả lập cho App Review"):
+#   1. Tạo gateway cho căn hộ demo (trong app: Bộ điều khiển trung tâm → Thêm), lấy token.
+#   2. Thư mục này trên máy chủ cần ../mosquitto/{mosquitto.conf,acl.conf,entrypoint.sh} và file .env (chmod 600):
+#        GATEWAY_TOKEN=gw_...
+#        MQTT_PASSWORD_Z2M=… MQTT_PASSWORD_GATEWAY=… MQTT_PASSWORD_MATTERBRIDGE=…   (≥16 ký tự, ngẫu nhiên)
+#   3. Image build trên máy dev (linux/amd64) rồi `docker save | ssh … docker load`: smarthome-gateway:local, smarthome-zigbee-sim:local
+#   4. docker compose up -d --no-build
+# Giao diện web của simulator KHÔNG có xác thực: chỉ nghe 127.0.0.1:18081 (mở bằng ssh -L 18081:127.0.0.1:18081).
+name: reviewer-sim
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 5m
+    max-file: "2"
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    logging: *logging
+    entrypoint: ["/bin/sh", "/mosquitto/entrypoint.sh"]
+    environment:
+      MQTT_PASSWORD_Z2M: ${MQTT_PASSWORD_Z2M:?set MQTT_PASSWORD_Z2M}
+      MQTT_PASSWORD_GATEWAY: ${MQTT_PASSWORD_GATEWAY:?set MQTT_PASSWORD_GATEWAY}
+      MQTT_PASSWORD_MATTERBRIDGE: ${MQTT_PASSWORD_MATTERBRIDGE:?set MQTT_PASSWORD_MATTERBRIDGE}
+    volumes:
+      - ../mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ../mosquitto/acl.conf:/mosquitto/config/acl.conf:ro
+      - ../mosquitto/entrypoint.sh:/mosquitto/entrypoint.sh:ro
+      - mosquitto-data:/mosquitto/data
+
+  zigbee-sim:
+    image: ${ZIGBEE_SIM_IMAGE:-smarthome-zigbee-sim:local}
+    build: ../zigbee-sim
+    restart: unless-stopped
+    logging: *logging
+    # Lần đầu (volume trống) nạp 8 thiết bị demo; sau đó simulator tự lưu trạng thái vào /data.
+    command: ["sh", "-c", "[ -f /data/sim_state.json ] || cp /seed/devices.json /data/sim_state.json; exec python -u sim.py"]
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_USER: z2m
+      MQTT_PASSWORD: ${MQTT_PASSWORD_Z2M}
+      SENSOR_PERIOD: "0" # cảm biến không tự đổi trạng thái (tránh ghi DB và thông báo liên tục); đổi trên giao diện web khi cần
+    volumes:
+      - sim-data:/data
+      - ./devices.json:/seed/devices.json:ro
+    ports:
+      - "127.0.0.1:18081:8080"
+    depends_on: [mosquitto]
+
+  gateway:
+    image: ${GATEWAY_IMAGE:-smarthome-gateway:local}
+    build: ../../gateway
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_USER: gateway
+      MQTT_PASSWORD: ${MQTT_PASSWORD_GATEWAY}
+      MQTT_CLIENT_ID: reviewer-sim-gateway
+      # Backend cùng máy (cổng 80 của máy chủ); không đi vòng qua Cloudflare.
+      CLOUD_WS_URL: ${CLOUD_WS_URL:-ws://host.docker.internal:80/gw/ws}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN}
+      RUST_LOG: warn
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on: [mosquitto, zigbee-sim]
+
+volumes:
+  mosquitto-data:
+  sim-data:

@@ -1,0 +1,10 @@
+{
+  "Đèn phòng khách": {"ieee": "0x00124b00a5d80001", "model": "HS-SW100ZB-VNM", "state": {"state": "OFF", "linkquality": 156}},
+  "Công tắc phòng khách": {"ieee": "0x00124b00a5d80002", "model": "HS-SW300ZB-VNM", "state": {"state_1": "OFF", "state_2": "OFF", "state_3": "OFF", "linkquality": 148}},
+  "Cảm biến cửa chính": {"ieee": "0x00124b00a5d80003", "model": "HS-SEDR00ZB-VNM", "state": {"contact": true, "battery_low": false, "tamper": false, "linkquality": 120}},
+  "Đèn phòng ngủ": {"ieee": "0x00124b00a5d80004", "model": "HS-SW100ZB-VNM", "state": {"state": "OFF", "linkquality": 142}},
+  "Cảm biến hiện diện": {"ieee": "0x00124b00a5d80005", "model": "HS-SEOC00ZB-VNM", "state": {"occupancy": false, "battery": 92, "linkquality": 118}},
+  "Công tắc phòng tắm": {"ieee": "0x00124b00a5d80006", "model": "HS-SW200ZB-VNM", "state": {"state_1": "OFF", "state_2": "OFF", "linkquality": 131}},
+  "Ổ cắm ban công": {"ieee": "0x00124b00a5d80007", "model": "TS011F_plug_1", "state": {"state": "OFF", "power": 0.0, "current": 0.0, "voltage": 221.0, "energy": 3.2, "linkquality": 140}},
+  "Rèm ban công": {"ieee": "0x00124b00a5d80008", "model": "TS130F", "state": {"position": 100, "moving": "STOP", "linkquality": 137}}
+}
