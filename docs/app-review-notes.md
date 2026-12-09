@@ -2,6 +2,7 @@
 
 Dán phần tiếng Anh dưới đây vào **App Store Connect → App Review Information → Notes**.
 Thay các chỗ `<...>` trước khi gửi. Không commit mật khẩu thật vào repo.
+Thiết bị của căn hộ demo "LD22808" do bộ giả lập trên máy chủ phục vụ: [`infra/reviewer-sim`](../infra/reviewer-sim) (xem README, mục "Thiết bị giả lập cho App Review").
 
 ---
 
@@ -18,8 +19,8 @@ The app has no paid content, no in-app purchases and no public user-generated co
 (device/room/scene names are private to members of the same home).
 
 2. PURPOSE AND TARGET AUDIENCE
-MSmart is a smart-home app for households in Vietnam. Users control Zigbee switches, lights and sensors,
-Wi-Fi cameras and a water purifier in their home through a small home controller (Raspberry Pi gateway)
+MSmart is a smart-home app for households in Vietnam. Users control Zigbee switches, lights, curtains,
+sensors and a Bluetooth water purifier in their home through a small home controller (gateway)
 that connects to our cloud. It solves the problem of controlling devices from different vendors in one app,
 with scenes, automations, presence-based automation (optional location), notifications and sharing the home
 with family members.
@@ -43,7 +44,6 @@ The location permission is optional and only used if the user enables "auto when
 - Sign in with Apple and Google Sign-In: authentication.
 - Firebase Cloud Messaging / Apple Push Notification service: push notifications.
 - Google Home Graph (Google Home account linking, optional, cloud-to-cloud).
-- Google STUN server (stun.l.google.com): establishing WebRTC connections for camera live view.
 - <Text-to-speech service used for speaker announcements>
 No analytics, advertising or AI services are used.
 

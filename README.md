@@ -60,6 +60,15 @@ curl -s localhost:8080/v1/homes -H "authorization: Bearer $TOKEN"
 - **Backend + Postgres**: máy chủ `157.66.218.176`, thư mục `/opt/msmart`. Backend chạy image Docker Hub `newmoon22/msmart-gateway:latest` (tên image là `msmart-gateway` nhưng chứa **backend**, `linux/amd64`). Build trên máy dev: `docker buildx build --platform linux/amd64 -t newmoon22/msmart-gateway:latest --push backend`, rồi trên máy chủ `docker compose pull backend && docker compose up -d backend`.
 - **Edge** (Zigbee2MQTT, Mosquitto, Matterbridge, gateway gồm loa Cast + máy lọc nước): bộ điều khiển i.MX (aarch64) `192.168.1.9`, thư mục `/media/userdata/msmart/edge`. Không build trên máy này: build `linux/arm64` trên máy dev, `docker save smarthome-gateway:local | gzip | ssh root@<ip> 'gunzip | docker load'`, rồi `docker compose up -d --no-build gateway`. Máy này có hệ thống tệp gốc nằm trong RAM (sửa `/etc` mất khi khởi động lại) và D-Bus chỉ cho root gọi BlueZ, nên gateway chạy root trong container và tự bật nguồn Bluetooth.
 
+### Thiết bị giả lập cho App Review
+
+Tài khoản demo của Apple App Review dùng căn hộ "LD22808". Thiết bị của căn hộ này do một bộ điều khiển **giả lập** trên máy chủ production phục vụ ([`infra/reviewer-sim`](infra/reviewer-sim), project compose `reviewer-sim`, thư mục `/opt/msmart/reviewer-sim/infra/reviewer-sim`): `zigbee-sim` ⇄ Mosquitto ⇄ gateway ⇄ backend cùng máy (`ws://host.docker.internal:80/gw/ws`). Gateway "Bộ điều khiển giả lập (App Review)" có token riêng trong `.env` của thư mục đó (chmod 600).
+
+- 8 thiết bị trong 4 phòng ([`devices.json`](infra/reviewer-sim/devices.json), nạp vào simulator khi volume `sim-data` còn trống): đèn và công tắc 3 gang phòng khách, cảm biến cửa, đèn và cảm biến hiện diện phòng ngủ, công tắc 2 gang phòng tắm, ổ cắm và rèm ban công. Các ngữ cảnh "Về nhà", "Ra ngoài", "Đi ngủ" trỏ tới các thiết bị này.
+- Cảm biến không tự đổi trạng thái (`SENSOR_PERIOD=0`). Giao diện web của simulator không có xác thực, chỉ nghe `127.0.0.1:18081`: `ssh -L 18081:127.0.0.1:18081 root@<máy chủ>` rồi mở http://localhost:18081.
+- Image build trên máy dev (`linux/amd64`): `smarthome-gateway:local` (từ `gateway/`) và `smarthome-zigbee-sim:local` (từ `infra/zigbee-sim`), chép bằng `docker save | ssh … docker load`, rồi `docker compose up -d --no-build`.
+- Gỡ thiết bị hoặc đổi tên trên giao diện web của simulator sẽ làm backend xoá / đổi thiết bị đó trong căn hộ (gỡ thì mất phòng, tên gang, và ngữ cảnh trỏ tới id cũ). Xoá volume `sim-data` thì simulator nạp lại `devices.json` với cùng địa chỉ IEEE nên thiết bị giữ nguyên.
+
 ### Production trên Pi (2026-12-05, đã thay bằng máy chủ trên)
 
 Backend + Postgres từng chạy ngay trên Pi 4 tại nhà bằng [`edge/docker-compose.cloud.yml`](edge/docker-compose.cloud.yml) (project `msmart-cloud`). Giữ lại để dùng khi muốn chạy backend trong nhà:
@@ -163,6 +172,7 @@ Trên thẻ công tắc/đèn/ổ cắm (quản trị) bấm ⚡, chọn gang r�
 - **Tự tắt sau khi bật**: gang BẬT được N giây/phút/giờ (1 giây – 24 giờ) thì tự TẮT.
 - **Tự bật lại sau khi tắt**: gang TẮT được N thì tự BẬT lại.
 - **Đồng kích hoạt**: khi một gang khác (của thiết bị khác hoặc cùng thiết bị) chuyển sang bật/tắt thì gang này bật/tắt theo (chọn cả điều kiện và kết quả).
+- **Đồng kích hoạt theo cảm biến hiện diện**: nguồn của luật có thể là cảm biến hiện diện: *có người* → bật (vd đèn bếp, quạt hút mùi), *không còn người* → tắt. Chỉ tính khi cảm biến thật sự chuyển trạng thái; thời gian "không còn người" do cảm biến quyết định (nhiều cảm biến chờ 1–3 phút). Muốn tắt trễ hơn thì kết hợp với luật **Tự tắt sau khi bật** trên cùng gang. API: `source_key: "occupancy"`, `source_state: ON` (có người) / `OFF` (không còn người).
 
 Luật chạy trong backend (`backend/src/rules.rs`): mỗi bản tin trạng thái từ gateway được so với trạng thái cũ; chuyển ON↔OFF sẽ hẹn giờ (bảng `pending_actions`, sống sót qua khởi động lại backend, kiểm tra mỗi giây) hoặc kích hoạt luật `link`. Áp dụng cho mọi cách đổi trạng thái (app, ngữ cảnh, công tắc vật lý). Hẹn giờ bị huỷ nếu gang đổi trạng thái trước hạn; mỗi gang tối đa một luật tự tắt và một luật tự bật lại; luật `link` **không nối chuỗi** (gang bị luật điều khiển không kích hoạt luật khác) để tránh vòng lặp. Cần backend và gateway online; hẹn giờ đến hạn mà gateway offline quá 60 giây thì bỏ. Chỉ áp dụng cho trạng thái ON/OFF — rèm (OPEN/CLOSE) chưa hỗ trợ.
 
@@ -242,6 +252,16 @@ Cấu hình (bạn tự tạo, không phải bí mật):
 **Xoá tài khoản** (App Store Guideline 5.1.1(v)): app → biểu tượng tài khoản ở màn danh sách căn hộ → *Xoá tài khoản*. `GET /v1/me/deletion` cho biết căn hộ nào bị xoá theo (tenant mà người dùng là quản lý duy nhất: xoá cả căn hộ, thiết bị, gateway); `DELETE /v1/me {"confirm":"DELETE"}` xoá, rồi thu hồi refresh token Sign in with Apple (backend lấy token này lúc đăng nhập Apple từ `authorizationCode`, cần `APPLE_TEAM_ID`, `APPLE_SIGNIN_KEY_ID`, `APPLE_SIGNIN_KEY_FILE`) và xoá người dùng khỏi Google HomeGraph.
 
 App chỉ hiện nút Apple trên iOS. App cần Flutter ≥ 3.47 (google_sign_in_ios 6.4 dùng GoogleSignIn 10, tương thích Firebase 13).
+
+## Siri và Phím tắt trên iOS (App Intents)
+
+App iOS (iOS 16+) khai báo App Intents ([`MSmartIntents.swift`](app/ios/Runner/MSmartIntents.swift)): **Bật thiết bị**, **Tắt thiết bị** (rèm: mở / đóng) và **Trạng thái thiết bị** (gang đang bật/tắt, rèm mở bao nhiêu %, cảm biến cửa / hiện diện / nhiệt độ – độ ẩm, máy lọc nước: TDS và % lõi thấp nhất). Chạy trong tiến trình app, không mở giao diện.
+
+- Thiết bị Siri chọn được: mỗi gang công tắc/đèn/ổ cắm của mọi căn hộ người dùng có quyền (tên = tên thiết bị + tên gang đặt trong app), mỗi rèm, mỗi cảm biến / máy lọc (chỉ hỏi trạng thái). Tìm theo tên không phân biệt dấu ("den tran" khớp "Đèn trần").
+- **Siri chưa hỗ trợ tiếng Việt**: câu lệnh giọng nói dùng tiếng Anh, có tên app, vd "Turn on Đèn trần in MSmart", "Check Cảm biến cửa in MSmart", hoặc "Turn on a device in MSmart" rồi Siri hỏi thiết bị nào. Trong ứng dụng **Phím tắt** có thể tạo phím tắt tên tiếng Việt (vd "Đi ngủ"), chọn thiết bị từ danh sách, rồi gọi Siri bằng đúng tên phím tắt đó.
+- Đăng nhập: dùng chung phiên của app ([`MSmartAPI.swift`](app/ios/Runner/MSmartAPI.swift) đọc `token` / `refresh_token` / `api_url` mà `flutter_secure_storage` lưu trong Keychain). Phải đăng nhập app trước. **Siri dùng được cả khi màn hình khoá**: token lưu ở mức Keychain "sau lần mở khoá đầu tiên" (`lib/secure_storage.dart`; lần mở app đầu tiên sau khi cập nhật tự chuyển token cũ sang mức này). Chỉ không dùng được khi iPhone vừa khởi động lại mà chưa mở khoá lần nào. Đánh đổi: người cầm iPhone đang khoá cũng ra lệnh Siri bật/tắt và hỏi trạng thái thiết bị được (như phụ kiện Apple Home không phải khoá cửa); muốn chặn thì tắt "Cho phép Siri khi bị khoá" trong Cài đặt.
+- Quyền vẫn do máy chủ kiểm: khách xem không điều khiển được, khách thuê chỉ bật/tắt trong thời hạn.
+- Chưa kiểm chứng trên iPhone thật (máy dev là Windows, không build được iOS): cần build bằng Xcode / Xcode Cloud và thử Siri trên máy thật.
 
 ## Google Home cloud-to-cloud: máy chủ OAuth 2.0 (liên kết tài khoản)
 
